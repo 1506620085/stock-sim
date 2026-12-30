@@ -1,3 +1,6 @@
+import { createId } from "../../utils/id";
+import { hasLegacyBalance, useAccount } from "./account";
+import { calculateReviewMetrics, sessionTrades } from "./reviewMetrics";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { ChevronDown, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, LocateFixed, CloudCog, FileDown, FileUp } from "lucide-react";
@@ -5,14 +8,14 @@ import { showError, showInfo, showSuccess } from "../../components/ToastProvider
 import { AppSelect } from "../../components/AppSelect";
 import { AppNumberStepper } from "../../components/AppNumberStepper";
 import { AppSwitch } from "../../components/AppSwitch";
-import { clearSessionTrades, createReplaySession, createSessionTrade, createTradeReview, deleteReplaySession, importSessionRecords, loadInstrumentKlines, loadReplaySessions, loadSessionTrades, loadTradeReviews, loadWatchlist, syncInstrumentKlines, updateReplaySession } from "./api";
+import { clearSessionTrades, createReplaySession, createSessionTrade, createTradeReview, importSessionRecords, loadInstrumentKlines, loadReplaySessions, loadSessionTrades, loadTradeReviews, loadWatchlist, syncInstrumentKlines, updateReplaySession } from "./api";
 import { KLineChartPanel } from "./KLineChartPanel";
 import { QuoteSummary } from "./QuoteSummary";
 import { aggregateKlines, findBarIndexByDate, resolveChartReplayDate } from "./aggregateKlines";
 import { ChartToolbar } from "./ChartToolbar";
 import { defaultChartDisplaySettings } from "./chartDisplay";
 import { REPLAY_PENDING_CODE_KEY } from "../watchlist/WatchlistPage";
-import { loadInstruments, loadPreferences, savePreferences, loadFeeTemplates, loadFeePreferences, saveFeePreferences, resolveFeeTemplate, templateToFeeSettings, feeTemplateLabel, resolveBarPrice, replayPriceBasisLabel, toTradePriceRule, type FeeTemplate, type ReplayPriceBasis } from "../settings/api";
+import { loadInstruments, loadPreferences, loadFeeTemplates, loadFeePreferences, saveFeePreferences, resolveFeeTemplate, templateToFeeSettings, feeTemplateLabel, resolveBarPrice, replayPriceBasisLabel, toTradePriceRule, type FeeTemplate, type ReplayPriceBasis } from "../settings/api";
 import { calculateTradeFee } from "../calculators/calculations";
 import { QuickPositionControls } from "./QuickPositionControls";
 import { AppConfirmDialog, AppPromptDialog } from "../../components/AppDialog";
@@ -84,17 +87,20 @@ export function ReplayPage() {
   const [subIndicators, setSubIndicators] = useState<SubIndicatorState>(() => loadSubIndicatorState());
   const [tradeSide, setTradeSide] = useState<TradeSide>("buy");
   const [quantity, setQuantity] = useState(SHARES_PER_LOT * 10);
-  const [fee, setFee] = useState(5);
   const [feeTemplates, setFeeTemplates] = useState<FeeTemplate[]>([]);
   const [selectedFeeTemplateId, setSelectedFeeTemplateId] = useState<number | null>(null);
   const [note, setNote] = useState("");
   const [trades, setTrades] = useState<TradeRecord[]>([]);
-  const [tradeReviews, setTradeReviews] = useState<TradeReview[]>([]);
+  const [reviewsBySession, setTradeReviews] = useState<TradeReview[]>([]);
   const [excelBusy, setExcelBusy] = useState(false);
-  const [pendingImport, setPendingImport] = useState<ReplayExcelPayload | null>(null);
+  const [pendingImport, setPendingImport] = useState<(ReplayExcelPayload & { sessionId: number }) | null>(null);
   const excelFileInputRef = useRef<HTMLInputElement | null>(null);
   const [bars, setBars] = useState<KLineBar[]>([]);
   const [replaySession, setReplaySession] = useState<ReplaySession | null>(null);
+  const tradeReviews = useMemo(
+    () => reviewsBySession.filter(review => review.sessionId === replaySession?.id),
+    [reviewsBySession, replaySession?.id],
+  );
   const [replaySessions, setReplaySessions] = useState<ReplaySession[]>([]);
   const [creatingSession, setCreatingSession] = useState(false);
   const [renameDraft, setRenameDraft] = useState("");
@@ -115,7 +121,9 @@ export function ReplayPage() {
     ...defaultChartDisplaySettings,
     subChartCount: loadSubIndicatorState().count,
   }));
-  const [preferences, setPreferences] = useState(() => loadPreferences());
+  const [preferences] = useState(() => loadPreferences());
+  const { account, refreshAccount } = useAccount(false);
+  const [loadedSessionId, setLoadedSessionId] = useState<number | null>(null);
   const buyPriceBasis: ReplayPriceBasis = preferences.replayBuyPriceBasis;
   const sellPriceBasis: ReplayPriceBasis = preferences.replaySellPriceBasis;
   const activePriceBasis = tradeSide === "buy" ? buyPriceBasis : sellPriceBasis;
@@ -348,26 +356,32 @@ export function ReplayPage() {
     }
   }
 
+  useEffect(() => {
+    setNote("");
+  }, [replaySession?.id]);
+
+  const deleteOperation = useRef("");
   function openDeleteSession(session: ReplaySession) {
+    deleteOperation.current = createId();
     setDeletingSession(session);
   }
 
   async function confirmDeleteSession() {
-    if (!deletingSession) return;
+    if (!deletingSession || deletingSessionBusy) return;
     const instrumentId = activeInstrument?.id;
     if (!instrumentId) return;
 
+    if (!account) return showInfo("请等待账户加载完成");
+    if (!account.initialized && hasLegacyBalance(preferences)) {
+      showInfo("请先在系统设置中导入或重置旧账户。");
+      return;
+    }
     const target = deletingSession;
     const wasActive = replaySession?.id === target.id;
     setDeletingSessionBusy(true);
     try {
-      const result = await clearSessionTrades(target.id, preferences.replaySellPriceBasis);
-      const nextAdjustment = Number((preferences.settledCashAdjustment + result.netCashDelta).toFixed(2));
-      const nextPreferences = { ...preferences, settledCashAdjustment: nextAdjustment };
-      setPreferences(nextPreferences);
-      savePreferences(nextPreferences);
-
-      await deleteReplaySession(target.id);
+      const result = await clearSessionTrades(target.id, preferences.replaySellPriceBasis, true, deleteOperation.current);
+      await refreshAccount();
 
       const remaining = replaySessions.filter((item) => item.id !== target.id);
       setReplaySessions(remaining);
@@ -419,7 +433,7 @@ export function ReplayPage() {
       index: findBarIndexByDate(bars, trade.date),
     }));
     setTrades((current) => [...current.filter((trade) => trade.sessionId !== replaySession.id), ...indexedTrades]);
-    setTradeReviews(reviews);
+    setTradeReviews(current => [...current.filter(r => r.sessionId !== replaySession.id), ...reviews]);
   }
 
   async function handleExportExcel() {
@@ -462,7 +476,7 @@ export function ReplayPage() {
         showInfo("Excel 中没有可导入的买卖或复盘记录。");
         return;
       }
-      setPendingImport(payload);
+      setPendingImport({ ...payload, sessionId: replaySession.id });
     } catch (error) {
       showError(error instanceof Error ? error.message : "解析 Excel 失败");
     } finally {
@@ -473,6 +487,11 @@ export function ReplayPage() {
 
   async function confirmImportExcel() {
     if (!replaySession || !pendingImport) return;
+    if (pendingImport.sessionId !== replaySession.id) {
+      setPendingImport(null);
+      showInfo("当前会话已变更，请重新选择导入文件");
+      return;
+    }
     setExcelBusy(true);
     try {
       const result = await importSessionRecords(replaySession.id, {
@@ -497,22 +516,16 @@ export function ReplayPage() {
       return;
     }
 
-    loadSessionTrades(replaySession.id, activeCode)
-      .then((items) => {
+    setLoadedSessionId(null);
+    Promise.all([loadSessionTrades(replaySession.id, activeCode), loadTradeReviews(replaySession.id)])
+      .then(([items, reviews]) => {
         if (cancelled) return;
-        const indexedTrades = items.map((trade) => ({
-          ...trade,
-          index: findBarIndexByDate(bars, trade.date),
-        }));
-        setTrades((current) => [...current.filter((trade) => trade.sessionId !== replaySession.id), ...indexedTrades]);
+        const indexed = items.map(trade => ({ ...trade, index: findBarIndexByDate(bars, trade.date) }));
+        setTrades(indexed);
+        setTradeReviews(reviews);
+        setLoadedSessionId(replaySession.id);
       })
-      .catch(() => undefined);
-
-    loadTradeReviews(replaySession.id)
-      .then((items) => {
-        if (!cancelled) setTradeReviews(items);
-      })
-      .catch(() => undefined);
+      .catch(() => { if (!cancelled) showError("交易记录加载失败，请刷新重试"); });
 
     return () => {
       cancelled = true;
@@ -535,10 +548,25 @@ export function ReplayPage() {
     const date = chartReplayDate ?? selectedBar?.date;
     return date ? findBarIndexByDate(chartBars, date) : chartBars.length - 1;
   }, [chartBars, chartReplayDate, selectedBar?.date]);
-  const replayBars = bars.slice(0, normalizedIndex + 1);
-  const activeTrades = trades.filter((trade) => trade.code === activeCode);
-  const replayTrades = activeTrades.filter((trade) => !selectedBar || trade.date <= selectedBar.date);
+  const replayBars = useMemo(() => bars.slice(0, normalizedIndex + 1), [bars, normalizedIndex]);
+  const recordsReady = !!replaySession && loadedSessionId === replaySession.id;
+  const activeTrades = useMemo(
+    () => sessionTrades(trades, recordsReady ? replaySession.id : undefined),
+    [trades, recordsReady, replaySession?.id],
+  );
+  const replayTrades = useMemo(
+    () => activeTrades.filter(trade => selectedBar && trade.date <= selectedBar.date),
+    [activeTrades, selectedBar],
+  );
   const visibleTrades = hideFuture ? replayTrades : activeTrades;
+  const visibleReviews = useMemo(() => {
+    if (!recordsReady) return [];
+    if (!hideFuture) return tradeReviews;
+    return tradeReviews.filter(review => {
+      const end = review.metricsSnapshot.endDate;
+      return typeof end === "string" && selectedBar && end <= selectedBar.date;
+    });
+  }, [tradeReviews, hideFuture, selectedBar, recordsReady]);
   const activeDataSource = activeInstrument?.source ?? (activeInstrument?.id ? "database" : "-");
   const configuredDataSource = preferences.dataSource === "akshare" ? "AKShare" : "Tushare Pro";
 
@@ -546,16 +574,9 @@ export function ReplayPage() {
     () => calculatePosition(replayTrades, selectedBar, replayBars, sellPriceBasis),
     [replayBars, replayTrades, selectedBar, sellPriceBasis],
   );
-  const availableCash = useMemo(
-    () =>
-      calculateAvailableCash(
-        replayTrades,
-        preferences.startingCash,
-        preferences.settledCashAdjustment,
-        preferences.equityResetOffset,
-      ),
-    [preferences.equityResetOffset, preferences.settledCashAdjustment, preferences.startingCash, replayTrades],
-  );
+  const availableCash = account && recordsReady
+    ? calculateAvailableCash(replayTrades, account.starting_cash, account.settled_cash, account.reset_offset)
+    : 0;
   const sellableQuantity = useMemo(() => normalizeTradeQuantity(position.quantity), [position.quantity]);
   const maxBuyableQuantity = useMemo(() => {
     if (!selectedFeeTemplate || tradePrice <= 0) return 0;
@@ -564,10 +585,10 @@ export function ReplayPage() {
   const maxTradeQuantity = tradeSide === "buy" ? maxBuyableQuantity : sellableQuantity;
 
   useEffect(() => {
-    if (quantity > maxTradeQuantity) {
+    if (recordsReady && account && quantity > maxTradeQuantity) {
       setQuantity(maxTradeQuantity);
     }
-  }, [maxTradeQuantity, quantity]);
+  }, [maxTradeQuantity, quantity, recordsReady, account]);
 
   // 仅在复盘日/周期/数据范围真正变化时清空，避免数组引用抖动冲掉悬停行情
   const chartBarsRangeKey = `${chartBars.length}:${chartBars[0]?.date ?? ""}:${chartBars[chartBars.length - 1]?.date ?? ""}`;
@@ -583,12 +604,6 @@ export function ReplayPage() {
     }
   }, [activeAssetType, feeTemplates, replaySession?.feeTemplateId, replaySession?.id]);
 
-  useEffect(() => {
-    if (!selectedFeeTemplate || quantity <= 0 || tradePrice <= 0) return;
-    const settings = templateToFeeSettings(selectedFeeTemplate);
-    setFee(Number(calculateTradeFee(tradeSide, tradePrice, quantity, settings).toFixed(2)));
-  }, [quantity, selectedFeeTemplate, tradePrice, tradeSide]);
-
   function applyReplaySession(session: ReplaySession, sourceBars: KLineBar[]) {
     const index = findBarIndexByDate(sourceBars, session.currentDate);
     setReplaySession(session);
@@ -598,10 +613,12 @@ export function ReplayPage() {
     setJumpDate(sourceBars[index]?.date ?? session.currentDate);
   }
 
+  const syncQueue = useRef(Promise.resolve());
   function syncReplaySession(sessionId: number, payload: Parameters<typeof updateReplaySession>[1]) {
-    void updateReplaySession(sessionId, payload)
+    syncQueue.current = syncQueue.current
+      .then(() => updateReplaySession(sessionId, payload))
       .then((updated) => {
-        setReplaySession(updated);
+        setReplaySession(current => current?.id === updated.id ? updated : current);
         setReplaySessions((current) => current.map((item) => (item.id === updated.id ? updated : item)));
       })
       .catch(() => showError("复盘状态同步失败"));
@@ -816,6 +833,10 @@ export function ReplayPage() {
       return;
     }
 
+    if (!recordsReady || !account || excelBusy || deletingSessionBusy || replaySession.currentDate !== selectedBar.date) {
+      showInfo("请等待账户和复盘日期同步完成后再交易。");
+      return;
+    }
     if (normalizedQuantity <= 0) {
       showInfo("请输入大于 0 的股数。");
       return;
@@ -837,9 +858,12 @@ export function ReplayPage() {
 
     try {
       const createdTrade = await createSessionTrade(replaySession.id, activeCode, {
+        expectedDate: selectedBar.date,
         side: tradeSide,
         quantity: normalizedQuantity,
-        fee,
+        fee: selectedFeeTemplate
+          ? Number(calculateTradeFee(tradeSide, tradePrice, normalizedQuantity, templateToFeeSettings(selectedFeeTemplate)).toFixed(2))
+          : 0,
         note,
         priceRule: toTradePriceRule(tradeSide, activePriceBasis),
       });
@@ -860,13 +884,14 @@ export function ReplayPage() {
   return (
     <section className="replay-page">
       <aside className="replay-sidebar">
-        <TradeHistory trades={visibleTrades} />
+        <TradeHistory key={`history-${replaySession?.id}`} trades={visibleTrades} />
         <TradeReviewPanel
-          bars={bars}
-          reviews={tradeReviews}
+          key={`review-${replaySession?.id}`}
+          bars={visibleDailyBars}
+          reviews={visibleReviews}
           sellPriceBasis={sellPriceBasis}
           sessionId={replaySession?.id ?? null}
-          trades={activeTrades}
+          trades={visibleTrades}
           onCreate={(review) => setTradeReviews((items) => [review, ...items])}
         />
       </aside>
@@ -907,7 +932,7 @@ export function ReplayPage() {
                 <button
                   aria-label="导出 Excel"
                   className="text-button"
-                  disabled={excelBusy || !replaySession || !activeInstrument}
+                  disabled={excelBusy || !recordsReady || !activeInstrument}
                   onClick={() => void handleExportExcel()}
                   type="button"
                 >
@@ -918,7 +943,7 @@ export function ReplayPage() {
                 <button
                   aria-label="导入 Excel"
                   className="text-button"
-                  disabled={excelBusy || !replaySession || !activeInstrument}
+                  disabled={excelBusy || !recordsReady || !activeInstrument}
                   onClick={handleImportExcelClick}
                   type="button"
                 >
@@ -1059,7 +1084,12 @@ export function ReplayPage() {
       </section>
 
       <aside className="trade-column">
+        {account && !account.initialized && hasLegacyBalance(preferences) && (
+          <p className="settings-hint">发现旧账户金额，当前按数据库余额展示。请在系统设置中核对并导入。</p>
+        )}
         <TradePanel
+          key={replaySession?.id}
+          disabled={!account || !recordsReady || excelBusy || deletingSessionBusy || replaySession?.currentDate !== selectedBar?.date}
           availableCash={availableCash}
           feeTemplates={availableFeeTemplates}
           maxTradeQuantity={maxTradeQuantity}
@@ -1143,6 +1173,7 @@ function TooltipWrap({
 }
 
 function TradePanel({
+  disabled,
   availableCash,
   feeTemplates,
   maxTradeQuantity,
@@ -1158,6 +1189,7 @@ function TradePanel({
   onSideChange,
   onSubmit,
 }: {
+  disabled: boolean;
   availableCash: number;
   feeTemplates: FeeTemplate[];
   maxTradeQuantity: number;
@@ -1192,6 +1224,7 @@ function TradePanel({
 
   function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (disabled) return;
     const normalized = Math.min(normalizeTradeQuantity(Number(quantityDraft)), maxTradeQuantity);
     onQuantityChange(normalized);
     onSubmit(normalized);
@@ -1301,7 +1334,7 @@ function TradePanel({
         交易笔记
         <textarea value={note} onChange={(event) => onNoteChange(event.target.value)} rows={4} placeholder="写下买入/卖出理由、情绪状态和事后观察" />
       </label>
-      <button className="primary-button" type="submit">
+      <button className="primary-button" disabled={disabled} type="submit">
         记录买卖点
       </button>
     </form>
@@ -1540,7 +1573,7 @@ function TradeReviewPanel({
   trades: TradeRecord[];
   onCreate: (review: TradeReview) => void;
 }) {
-  const selectableTrades = [...trades].sort((a, b) => a.index - b.index);
+  const selectableTrades = useMemo(() => [...trades].sort((a, b) => a.index - b.index || Number(a.id) - Number(b.id)), [trades]);
   const [startTradeId, setStartTradeId] = useState<string>("");
   const [endTradeId, setEndTradeId] = useState<string>("");
   const [title, setTitle] = useState("区间复盘");
@@ -1559,15 +1592,15 @@ function TradeReviewPanel({
         bars,
         parseNullableId(startTradeId),
         parseNullableId(endTradeId),
-        sellPriceBasis,
+        bar => resolveBarPrice(bar, sellPriceBasis),
       ),
     [selectableTrades, bars, sellPriceBasis, startTradeId, endTradeId],
   );
 
   async function submitReview(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!sessionId) {
-      showInfo("请先选择标的并加载复盘 session 后再保存区间复盘。");
+    if (!sessionId || !metrics.valid) {
+      showInfo("请选择有效的起止交易后再保存区间复盘。");
       return;
     }
     if (!title.trim()) {
@@ -1583,7 +1616,7 @@ function TradeReviewPanel({
         title: title.trim(),
         note,
         tags: nextTags,
-        metricsSnapshot: metrics,
+        metricsSnapshot: { ...metrics, sellPriceBasis },
       });
       onCreate(review);
       setTagHistory(mergeReviewTagHistory(nextTags));
@@ -1632,7 +1665,10 @@ function TradeReviewPanel({
             />
           </label>
         </div>
-        <div className="review-metrics">
+        {metrics.valid && <p className="pnl-basis-hint">截至 {metrics.endDate}，按{replayPriceBasisLabel(sellPriceBasis)}估值</p>}
+        {metrics.valid ? <div className="review-metrics">
+          <article><span>期初持仓成本</span><strong>{formatNumber(metrics.openingCost)}</strong></article>
+          <article><span>期末持仓市值</span><strong>{formatNumber(metrics.closingValue)}</strong></article>
           <article>
             <span>投入</span>
             <strong>{formatNumber(metrics.invested)}</strong>
@@ -1649,7 +1685,7 @@ function TradeReviewPanel({
             <span>收益率</span>
             <strong className={metrics.pnlRate >= 0 ? "positive" : "negative"}>{formatPercent(metrics.pnlRate)}</strong>
           </article>
-        </div>
+        </div> : <p className="empty-copy">请选择有效的交易区间</p>}
         <label className="full-field">
           标题
           <input value={title} onChange={(event) => setTitle(event.target.value)} />
@@ -1720,7 +1756,7 @@ function calculatePosition(
         remaining -= matched;
       }
       const soldQuantity = trade.quantity - remaining;
-      realized += trade.price * soldQuantity - trade.fee - consumedCost;
+      if (soldQuantity > 0) realized += trade.price * soldQuantity - trade.fee - consumedCost;
     }
   }
 
@@ -1762,52 +1798,6 @@ function calculatePosition(
     lowPnlCurve,
     sellPriceBasis,
     total: realized + floating,
-  };
-}
-
-function calculateReviewMetrics(
-  trades: TradeRecord[],
-  bars: KLineBar[],
-  startTradeId: number | null,
-  endTradeId: number | null,
-  sellPriceBasis: ReplayPriceBasis = "low",
-) {
-  const sortedTrades = [...trades].sort((a, b) => a.index - b.index);
-  if (!sortedTrades.length) {
-    return { invested: 0, proceeds: 0, fee: 0, pnl: 0, pnlRate: 0, maxFloatingLoss: 0, startDate: null, endDate: null };
-  }
-
-  const startIndex = startTradeId ? Math.max(0, sortedTrades.findIndex((trade) => Number(trade.id) === startTradeId)) : 0;
-  const fallbackEnd = sortedTrades.length - 1;
-  const endIndex = endTradeId ? sortedTrades.findIndex((trade) => Number(trade.id) === endTradeId) : fallbackEnd;
-  const selectedTrades = sortedTrades.slice(startIndex, Math.max(startIndex, endIndex) + 1);
-  const invested = selectedTrades.filter((trade) => trade.side === "buy").reduce((sum, trade) => sum + trade.price * trade.quantity + trade.fee, 0);
-  const proceeds = selectedTrades.filter((trade) => trade.side === "sell").reduce((sum, trade) => sum + trade.price * trade.quantity - trade.fee, 0);
-  const fee = selectedTrades.reduce((sum, trade) => sum + trade.fee, 0);
-  const pnl = proceeds - invested;
-  const pnlRate = invested > 0 ? (pnl / invested) * 100 : 0;
-  const startTrade = selectedTrades[0];
-  const endTrade = selectedTrades[selectedTrades.length - 1];
-  const rangeBars = bars.slice(startTrade?.index ?? 0, (endTrade?.index ?? 0) + 1);
-  const avgBuyCost = selectedTrades
-    .filter((trade) => trade.side === "buy")
-    .reduce((sum, trade) => sum + trade.price * trade.quantity + trade.fee, 0);
-  const buyQuantity = selectedTrades.filter((trade) => trade.side === "buy").reduce((sum, trade) => sum + trade.quantity, 0);
-  const avgCost = buyQuantity > 0 ? avgBuyCost / buyQuantity : 0;
-  const maxFloatingLoss =
-    avgCost > 0 && buyQuantity > 0
-      ? Math.min(0, ...rangeBars.map((bar) => (resolveBarPrice(bar, sellPriceBasis) - avgCost) * buyQuantity))
-      : 0;
-
-  return {
-    invested,
-    proceeds,
-    fee,
-    pnl,
-    pnlRate,
-    maxFloatingLoss,
-    startDate: startTrade?.date ?? null,
-    endDate: endTrade?.date ?? null,
   };
 }
 

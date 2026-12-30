@@ -102,6 +102,7 @@ class ReplaySessionRead(ReplaySessionCreate):
 
 
 class TradeCreate(SQLModel):
+    expected_date: date | None = None
     side: str
     quantity: Decimal
     fee: Decimal = Decimal("0")
@@ -133,6 +134,7 @@ class TradeRead(SQLModel):
 
 class AccountResetRequest(SQLModel):
     clear_trades: bool = False
+    starting_cash: Decimal | None = Field(default=None, ge=0, max_digits=18, decimal_places=2)
 
 
 class AccountResetResult(SQLModel):
@@ -144,6 +146,8 @@ class SessionClearTradesRequest(SQLModel):
     """清除指定复盘会话交易记录；卖出结算使用客户端复盘卖出成交价基准。"""
 
     sell_price_basis: str = "low"
+    operation_id: str | None = Field(default=None, min_length=1, max_length=64)
+    delete_session: bool = False
 
 
 class SessionClearTradesResult(SQLModel):

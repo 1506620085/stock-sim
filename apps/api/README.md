@@ -19,11 +19,7 @@ pip install -r requirements.txt
 copy .env.example .env
 ```
 
-在仓库根目录启动 PostgreSQL：
-
-```bash
-docker compose up -d postgres
-```
+本地开发需要先启动 PostgreSQL，并确认 `DATABASE_URL` 指向目标库。仓库默认 Compose 使用外部数据库。
 
 在 `apps/api` 目录执行数据库迁移：
 
@@ -38,10 +34,11 @@ python -m alembic upgrade head
 .venv\Scripts\python.exe -m alembic upgrade head
 ```
 
-也可以用 SQL 初始化空库：
+历史 SQL 脚本仅初始化到版本 0003。只在空库使用，随后继续运行迁移。
 
 ```bash
 psql "postgresql://stock_sim:stock_sim@localhost:5432/stock_sim" -f sql/001_init_schema.sql
+python -m alembic upgrade head
 ```
 
 启动 API：
@@ -282,3 +279,34 @@ apps/api/
 - `qiniu`
 
 执行 `pip install -r requirements.txt` 即可一并安装。
+
+## 升级模拟账户到 0008
+
+1. 备份数据库，保留原浏览器站点数据，暂停旧版前端写入。前后端需一起更新。
+2. 本地部署在 `apps/api` 中运行 `python -m alembic upgrade head`。两种 Docker 部署在新版 API 启动时都会自动运行迁移。降级到 0007 会删除模拟账户和结算流水表，降级前请另行备份。
+3. 在原浏览器、原站点地址打开「系统设置 → 模拟账户」。首次清除、删除会话或重置账户之前，如显示「导入旧账户」，核对四项金额后执行一次。多个浏览器的金额可能不同，应选记录最完整的一份。导入只写入账户金额，不重复导入数据库已有交易。旧浏览器数据已丢失时，已清除交易的历史结算差额无法由迁移推算。
+4. 检查设置与统计的总盈亏是否一致。复盘按会话计算仓位与可用资金，账户汇总各会话已实现盈亏和结算调整，收益率按现有资产计算。保留记录重置会调整资金基数，并保留累计盈亏。清空重置会清零账户调整，历史结算凭据仍保留用于防止重复入账。
+
+结算时由客户端传入唯一 `operation_id`，同一次请求重试必须复用原编号和请求内容。删除带交易的会话使用 `clear-trades` 并传入 `delete_session=true`，结算和删除在同一事务完成。复盘日早于末笔交易时，应先推进至末笔交易日或之后。
+
+新建区间复盘按期初 FIFO 账面成本和期末持仓估值计算，自动终点取最后可见交易日，快照版本为 2。已有复盘快照原样保留，历史未平仓区间的旧盈亏需要重新核对。
+
+### 历史交易检查
+
+下面的只读查询可找出历史超卖或数量无效的交易。请先核对原始记录，修正后再导入。升级不会自动删除或修改成交记录。
+
+```sql
+WITH positions AS (
+    SELECT session_id, trade_date, id, quantity,
+           SUM(CASE WHEN side = 'buy' THEN quantity ELSE -quantity END)
+           OVER (PARTITION BY session_id ORDER BY trade_date, id) AS balance
+    FROM trades
+)
+SELECT * FROM positions
+WHERE balance < 0 OR quantity <= 0
+ORDER BY session_id, trade_date, id;
+```
+
+### 回归测试
+
+后端在 `apps/api` 中运行 `python -m unittest discover -s tests -v`，测试使用 SQLite 内存库。前端在 `apps/web` 中运行 `node --test tests/replay.test.mjs`。PostgreSQL 行锁还需在独立测试库验证，可让两个请求同时卖出同一会话仅剩的 100 股，预期只成交一次。

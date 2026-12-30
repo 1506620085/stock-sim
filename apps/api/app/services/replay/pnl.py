@@ -59,7 +59,9 @@ def calculate_fifo_position(trades: list[Trade]) -> PnlSummary:
             lot["quantity"] -= matched
             remaining -= matched
 
-        realized += sell_proceeds - consumed_cost
+        # Historical records may contain unmatched sells. Never count their proceeds.
+        if remaining < quantity:
+            realized += sell_proceeds - remaining * price - consumed_cost
 
     quantity = sum((lot["quantity"] for lot in lots), Decimal("0"))
     cost = sum((lot["quantity"] * lot["unit_cost"] for lot in lots), Decimal("0"))
@@ -109,7 +111,7 @@ def calculate_closed_trade_details(trades: list[Trade]) -> list[ClosedTradePnl]:
         closed.append(
             ClosedTradePnl(
                 trade_date=trade.trade_date,
-                pnl=sell_proceeds - consumed_cost,
+                pnl=sell_proceeds - remaining * price - consumed_cost,
                 cost=consumed_cost,
             )
         )
@@ -171,19 +173,19 @@ def calculate_mtm_equity_curve(
         return []
 
     cash = Decimal("0")
-    lots_by_instrument: dict[int, list[dict[str, Decimal]]] = {}
-    adjust_by_instrument: dict[int, str] = {}
-    last_mark_by_instrument: dict[int, Decimal] = {}
+    lots_by_session: dict[int, list[dict[str, Decimal]]] = {}
+    key_by_session: dict[int, tuple[int, str]] = {}
+    last_mark_by_session: dict[int, Decimal] = {}
     curve: list[float] = []
 
     for day in sorted(timeline):
         for trade in trades_by_date.get(day, []):
             session = sessions_by_id.get(trade.session_id)
-            adjust_by_instrument[trade.instrument_id] = session.adjust_type if session else "qfq"
+            key_by_session[trade.session_id] = (trade.instrument_id, session.adjust_type if session else "qfq")
             quantity = Decimal(trade.quantity)
             price = Decimal(trade.price)
             fee = Decimal(trade.fee)
-            lots = lots_by_instrument.setdefault(trade.instrument_id, [])
+            lots = lots_by_session.setdefault(trade.session_id, [])
 
             if trade.side == "buy":
                 cash -= price * quantity + fee
@@ -191,7 +193,6 @@ def calculate_mtm_equity_curve(
                 lots.append({"quantity": quantity, "unit_cost": unit_cost})
                 continue
 
-            cash += price * quantity - fee
             remaining = quantity
             for lot in lots:
                 if remaining <= 0:
@@ -201,19 +202,21 @@ def calculate_mtm_equity_curve(
                 matched = min(lot["quantity"], remaining)
                 lot["quantity"] -= matched
                 remaining -= matched
+            if remaining < quantity:
+                cash += price * (quantity - remaining) - fee
 
         market_value = Decimal("0")
-        for instrument_id, lots in lots_by_instrument.items():
+        for session_id, lots in lots_by_session.items():
             open_qty = sum((lot["quantity"] for lot in lots if lot["quantity"] > 0), Decimal("0"))
             if open_qty <= 0:
                 continue
-            adjust = adjust_by_instrument.get(instrument_id, "qfq")
-            bar = bars_by_key.get((instrument_id, adjust), {}).get(day)
+            key = key_by_session[session_id]
+            bar = bars_by_key.get(key, {}).get(day)
             if bar is not None:
                 mark = resolve_mark_price(bar, mark_basis)
-                last_mark_by_instrument[instrument_id] = mark
+                last_mark_by_session[session_id] = mark
             else:
-                mark = last_mark_by_instrument.get(instrument_id)
+                mark = last_mark_by_session.get(session_id)
             if mark is None:
                 cost = sum((lot["quantity"] * lot["unit_cost"] for lot in lots if lot["quantity"] > 0), Decimal("0"))
                 mark = cost / open_qty if open_qty > 0 else Decimal("0")

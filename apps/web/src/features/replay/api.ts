@@ -181,11 +181,11 @@ export async function loadAllTrades(): Promise<TradeRecord[]> {
   return items.map((item) => toTradeRecord(item, ""));
 }
 
-export async function resetAccount(clearTrades: boolean): Promise<{ clearedTrades: number; clearedReviews: number }> {
+export async function resetAccount(clearTrades: boolean, startingCash: number): Promise<{ clearedTrades: number; clearedReviews: number }> {
   const result = await apiJson<{ cleared_trades: number; cleared_reviews: number }>(`${API_BASE}/api/account/reset`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ clear_trades: clearTrades }),
+    body: JSON.stringify({ clear_trades: clearTrades, starting_cash: startingCash }),
   });
   return {
     clearedTrades: Number(result.cleared_trades ?? 0),
@@ -202,6 +202,8 @@ export async function deleteReplaySession(sessionId: number): Promise<void> {
 export async function clearSessionTrades(
   sessionId: number,
   sellPriceBasis: string,
+  deleteSession: boolean,
+  operationId: string,
 ): Promise<{
   clearedTrades: number;
   clearedReviews: number;
@@ -226,7 +228,7 @@ export async function clearSessionTrades(
   }>(`${API_BASE}/api/replay-sessions/${sessionId}/clear-trades`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ sell_price_basis: sellPriceBasis }),
+    body: JSON.stringify({ sell_price_basis: sellPriceBasis, operation_id: operationId, delete_session: deleteSession }),
   });
   return {
     clearedTrades: Number(result.cleared_trades ?? 0),
@@ -316,6 +318,7 @@ export async function createSessionTrade(
     note: string;
     emotionScore?: number | null;
     priceRule?: string;
+    expectedDate: string;
   },
 ): Promise<TradeRecord> {
   const item = await apiJson<TradeItem>(`${API_BASE}/api/replay-sessions/${sessionId}/trades`, {
@@ -328,6 +331,7 @@ export async function createSessionTrade(
       note: payload.note,
       emotion_score: payload.emotionScore ?? null,
       price_rule: payload.priceRule ?? null,
+      expected_date: payload.expectedDate,
     }),
   });
   return toTradeRecord(item, code);

@@ -1,3 +1,4 @@
+import { accountMetrics, useAccount } from "../replay/account";
 import { useEffect, useMemo, useState } from "react";
 import { AlertTriangle, BarChart3, ListChecks, NotebookPen, TrendingUp } from "lucide-react";
 import { FieldHelpTip } from "../../components/FieldHelpTip";
@@ -77,10 +78,9 @@ export function StatsPage() {
     };
   }, [preferences.replaySellPriceBasis]);
 
-  const capitalBase =
-    preferences.startingCash + preferences.settledCashAdjustment + preferences.equityResetOffset;
-  const totalPnl = summary.realized_pnl + preferences.settledCashAdjustment;
-  const returnRate = preferences.startingCash > 0 ? (totalPnl / preferences.startingCash) * 100 : 0;
+  const { account, failed } = useAccount(true);
+  if (!account) return <p className="empty-copy">{failed ? "账户读取失败，请刷新重试" : "正在读取账户…"}</p>;
+  const { capitalBase, totalPnl, returnRate } = accountMetrics(account);
   const maxDrawdownRate = computeMaxDrawdownRate(capitalBase, summary.mtm_equity_curve);
 
   const overviewMetrics = [

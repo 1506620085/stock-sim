@@ -1,11 +1,13 @@
-import { useEffect, useMemo, useState } from "react";
+import { createId } from "../../utils/id";
+import { accountMetrics, hasLegacyBalance, importLegacyBalance, useAccount } from "../replay/account";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Database, Eraser, RefreshCw, RotateCcw, Save, Trash2, Wallet } from "lucide-react";
 import { AppDialogCheck, AppDialogShell } from "../../components/AppDialog";
 import { AppSelect } from "../../components/AppSelect";
 import { AppNumberStepper } from "../../components/AppNumberStepper";
 import { showInfo, showSuccess } from "../../components/ToastProvider";
-import { clearSessionTrades, loadAllTrades, loadReplaySessions, resetAccount } from "../replay/api";
-import { calculateAccountEquity, formatCurrency } from "../replay/tradeFunds";
+import { clearSessionTrades, loadReplaySessions, resetAccount } from "../replay/api";
+import { formatCurrency } from "../replay/tradeFunds";
 import type { Instrument, ReplaySession } from "../replay/types";
 import {
   createFeeTemplate,
@@ -51,7 +53,7 @@ export function SettingsPage() {
   const [instruments, setInstruments] = useState<Instrument[]>([]);
   const [selectedInstrumentId, setSelectedInstrumentId] = useState<number | null>(null);
   const [dataQuality, setDataQuality] = useState<DataQuality | null>(null);
-  const [accountTrades, setAccountTrades] = useState<Awaited<ReturnType<typeof loadAllTrades>>>([]);
+  const { account, failed, refreshAccount } = useAccount(true);
   const [resetDialogOpen, setResetDialogOpen] = useState(false);
   const [resetStartingCash, setResetStartingCash] = useState(preferences.startingCash);
   const [resetClearTrades, setResetClearTrades] = useState(false);
@@ -64,19 +66,22 @@ export function SettingsPage() {
 
   const editingTemplateId = templateModal?.mode === "edit" ? templateModal.templateId : null;
   const templateGroups = groupFeeTemplatesByAssetType(feeTemplates);
-  const currentAssets = useMemo(
-    () =>
-      calculateAccountEquity(
-        accountTrades,
-        preferences.startingCash,
-        preferences.settledCashAdjustment,
-        preferences.equityResetOffset,
-      ),
-    [accountTrades, preferences.equityResetOffset, preferences.settledCashAdjustment, preferences.startingCash],
-  );
-  const livePnl = currentAssets - preferences.startingCash;
-  const totalPnl = livePnl + preferences.retainedAccountPnl;
-  const returnRate = currentAssets > 0 ? (totalPnl / currentAssets) * 100 : 0;
+  const { currentAssets, totalPnl, returnRate } = account
+    ? accountMetrics(account)
+    : { currentAssets: 0, totalPnl: 0, returnRate: 0 };
+  const hasLegacy = hasLegacyBalance(preferences);
+  const clearOperation = useRef("");
+
+  async function migrateBalance() {
+    if (!window.confirm("将此浏览器的旧账户金额导入数据库？请确认这是最后使用的设备。导入仅限一次。")) return;
+    try {
+      await importLegacyBalance(preferences);
+      await refreshAccount();
+      showSuccess("已导入旧账户金额");
+    } catch {
+      // apiFetch reports the error.
+    }
+  }
 
   const clearInstrument = useMemo(
     () => instruments.find((item) => item.id === clearInstrumentId) ?? null,
@@ -89,12 +94,11 @@ export function SettingsPage() {
 
   useEffect(() => {
     let cancelled = false;
-    Promise.all([loadFeeTemplates(), loadInstruments(), loadAllTrades()])
-      .then(([templates, instrumentItems, trades]) => {
+    Promise.all([loadFeeTemplates(), loadInstruments()])
+      .then(([templates, instrumentItems]) => {
         if (cancelled) return;
         setFeeTemplates(templates);
         setInstruments(instrumentItems);
-        setAccountTrades(trades);
         if (instrumentItems[0]?.id) {
           setSelectedInstrumentId(instrumentItems[0].id);
           setClearInstrumentId(instrumentItems[0].id);
@@ -163,7 +167,8 @@ export function SettingsPage() {
   }
 
   function openResetDialog() {
-    setResetStartingCash(preferences.startingCash);
+    if (!account) return;
+    setResetStartingCash(account.starting_cash);
     setResetClearTrades(false);
     setResetDialogOpen(true);
   }
@@ -173,49 +178,13 @@ export function SettingsPage() {
       showInfo("请输入有效的初始资产。");
       return;
     }
+    if (!account) return;
+    if (!account.initialized && hasLegacy &&
+        !window.confirm("本机有尚未导入的旧账户金额，重置后将无法再导入。确定继续？")) return;
     setResetting(true);
     try {
-      let clearedTrades = 0;
-      let nextSettledAdjustment = preferences.settledCashAdjustment;
-      let nextEquityResetOffset = 0;
-      let nextRetainedPnl = 0;
-
-      if (resetClearTrades) {
-        const result = await resetAccount(true);
-        clearedTrades = result.clearedTrades;
-        setAccountTrades([]);
-        nextSettledAdjustment = 0;
-        nextEquityResetOffset = 0;
-        nextRetainedPnl = 0;
-      } else {
-        const currentEquity = calculateAccountEquity(
-          accountTrades,
-          preferences.startingCash,
-          preferences.settledCashAdjustment,
-          preferences.equityResetOffset,
-        );
-        nextRetainedPnl = Number(
-          (currentEquity - preferences.startingCash + preferences.retainedAccountPnl).toFixed(2),
-        );
-        // 保留买卖记录，但将现有资产校准为指定金额（不改 settledCashAdjustment）
-        const equityWithoutResetOffset = calculateAccountEquity(
-          accountTrades,
-          resetStartingCash,
-          preferences.settledCashAdjustment,
-          0,
-        );
-        nextEquityResetOffset = Number((resetStartingCash - equityWithoutResetOffset).toFixed(2));
-      }
-
-      updatePreferences(
-        {
-          startingCash: resetStartingCash,
-          settledCashAdjustment: nextSettledAdjustment,
-          equityResetOffset: nextEquityResetOffset,
-          retainedAccountPnl: nextRetainedPnl,
-        },
-        { silent: true },
-      );
+      const { clearedTrades } = await resetAccount(resetClearTrades, resetStartingCash);
+      await refreshAccount();
       setResetDialogOpen(false);
       if (resetClearTrades) {
         showSuccess(
@@ -236,6 +205,7 @@ export function SettingsPage() {
       showInfo("请先选择有复盘会话的股票。");
       return;
     }
+    clearOperation.current = createId();
     setClearDialogOpen(true);
   }
 
@@ -243,11 +213,8 @@ export function SettingsPage() {
     if (!clearSessionId) return;
     setClearing(true);
     try {
-      const result = await clearSessionTrades(clearSessionId, preferences.replaySellPriceBasis);
-      const nextAdjustment = Number((preferences.settledCashAdjustment + result.netCashDelta).toFixed(2));
-      updatePreferences({ settledCashAdjustment: nextAdjustment }, { silent: true });
-      const trades = await loadAllTrades();
-      setAccountTrades(trades);
+      const result = await clearSessionTrades(clearSessionId, preferences.replaySellPriceBasis, false, clearOperation.current);
+      await refreshAccount();
       setClearDialogOpen(false);
       const settleHint =
         result.settledQuantity > 0 && result.settlePrice != null
@@ -360,13 +327,21 @@ export function SettingsPage() {
             <Wallet size={18} />
           </div>
           <p className="settings-hint">
-            初始资产保存在本地，可通过「重置账户」修改；现有资产为可用资金加持仓账面成本。重置且不清空记录时，会将初始/现有资产设为指定金额并保留总盈亏，收益率按现有资产计算。
+            账户金额保存在数据库，可通过「重置账户」修改；现有资产为可用资金加持仓账面成本。重置且不清空记录时，会将初始/现有资产设为指定金额并保留总盈亏，收益率按现有资产计算。
           </p>
-          <div className="settings-account-grid">
+          {account && !account.initialized && hasLegacy && (
+            <p className="settings-hint">
+              发现本机旧账户，初始资产 {formatCurrency(preferences.startingCash)}，结算调整 {formatCurrency(preferences.settledCashAdjustment)}。
+              重置校准 {formatCurrency(preferences.equityResetOffset)}，保留盈亏 {formatCurrency(preferences.retainedAccountPnl)}。请在首次结算或重置前核对并导入。
+              <button type="button" className="text-button" onClick={migrateBalance}>导入旧账户</button>
+            </p>
+          )}
+          {!account && <p>{failed ? "账户读取失败，请刷新重试" : "正在读取账户…"}</p>}
+          <div className="settings-account-grid" style={{ display: account ? undefined : "none" }}>
             <div className="settings-account-column">
               <div className="settings-account-metric">
                 <span className="settings-account-metric-label">初始资产</span>
-                <strong className="settings-account-metric-value">{formatCurrency(preferences.startingCash)}</strong>
+                <strong className="settings-account-metric-value">{formatCurrency(account?.starting_cash ?? 0)}</strong>
               </div>
               <div className="settings-account-metric">
                 <span className="settings-account-metric-label">现有资产</span>
@@ -406,7 +381,7 @@ export function SettingsPage() {
             </div>
           </div>
           <div className="settings-account-actions">
-            <button className="settings-account-reset-button" onClick={openResetDialog} type="button">
+            <button className="settings-account-reset-button" disabled={!account} onClick={openResetDialog} type="button">
               <RotateCcw size={16} />
               重置账户
             </button>
@@ -459,7 +434,7 @@ export function SettingsPage() {
           <div className="settings-account-actions">
             <button
               className="settings-clear-trades-button"
-              disabled={!clearSessionId || clearing}
+              disabled={!account || (!account.initialized && hasLegacy) || !clearSessionId || clearing}
               onClick={openClearTradesDialog}
               type="button"
             >

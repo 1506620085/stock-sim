@@ -1,10 +1,14 @@
+from collections import defaultdict
 from decimal import Decimal
+from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, status
+from pydantic import BaseModel, Field
 from sqlmodel import Session, select
 
 from app.core.database import get_session
 from app.models import FeeTemplate, Instrument, KlineDaily, ReplaySession, Trade, TradeReview
+from app.models.core import Settlement, SimulationAccount
 from app.schemas import (
     AccountResetRequest,
     AccountResetResult,
@@ -101,8 +105,79 @@ def list_all_trades(session: Session = Depends(get_session)) -> list[Trade]:
     return list(session.exec(statement).all())
 
 
+def account_row(session: Session, *, read_only: bool = False) -> SimulationAccount:
+    # Hold a shared lock during reads so settlement cannot race the FIFO query.
+    query = (select(SimulationAccount).where(SimulationAccount.id == 1)
+             .with_for_update(read=read_only).execution_options(populate_existing=True))
+    return session.exec(query).one()
+
+
+def realized_balance(session: Session) -> Decimal:
+    groups: dict[int, list[Trade]] = defaultdict(list)
+    for trade in session.exec(select(Trade)):
+        groups[trade.session_id].append(trade)
+    return sum((calculate_fifo_position(items).realized for items in groups.values()), Decimal("0"))
+
+
+class LegacyBalance(BaseModel):
+    starting_cash: Decimal = Field(ge=0, max_digits=24, decimal_places=8)
+    settled_cash: Decimal = Field(max_digits=24, decimal_places=8)
+    reset_offset: Decimal = Field(max_digits=24, decimal_places=8)
+    retained_pnl: Decimal = Field(max_digits=24, decimal_places=8)
+
+
+@router.get("/api/account")
+def get_account(session: Session = Depends(get_session), include_realized: bool = True) -> dict:
+    account = account_row(session, read_only=True)
+    return {
+        "starting_cash": float(account.starting_cash),
+        "settled_cash": float(account.settled_cash),
+        "reset_offset": float(account.reset_offset),
+        "retained_pnl": float(account.retained_pnl),
+        "initialized": account.initialized,
+        **({"realized": float(realized_balance(session))} if include_realized else {}),
+    }
+
+
+@router.post("/api/account/import-legacy")
+def import_legacy_balance(payload: LegacyBalance, session: Session = Depends(get_session)) -> None:
+    account = account_row(session)
+    if account.initialized:
+        raise HTTPException(409, "已有账户结算或重置记录，不能覆盖")
+    for key, value in payload.model_dump().items():
+        setattr(account, key, value)
+    account.initialized = True
+    session.commit()
+
+
+def valid_quantity(value: Decimal) -> bool:
+    return 0 < value < Decimal("1e20") and value == value.quantize(Decimal("0.0001"))
+
+
+def validate_timeline(session_id: int, session: Session) -> list[Trade]:
+    # Called with the session row locked. Include later trades after rewinding.
+    session.flush()
+    trades = list(session.exec(
+        select(Trade).where(Trade.session_id == session_id).order_by(Trade.trade_date, Trade.id)
+    ).all())
+    quantity = Decimal("0")
+    for trade in trades:
+        quantity += trade.quantity if trade.side == "buy" else -trade.quantity
+        if trade.quantity <= 0 or quantity < 0:
+            detail = f"{trade.trade_date} 持仓不足或数量无效，请检查该日及之后的交易"
+            session.rollback()
+            raise HTTPException(409, detail)
+    return trades
+
+
 @router.post("/api/account/reset", response_model=AccountResetResult)
 def reset_account(payload: AccountResetRequest, session: Session = Depends(get_session)) -> AccountResetResult:
+    if payload.starting_cash is None and not payload.clear_trades:
+        return AccountResetResult()
+    account = account_row(session)
+    session.exec(select(ReplaySession.id).order_by(ReplaySession.id).with_for_update()).all()
+    if payload.starting_cash is not None:
+        account.starting_cash = payload.starting_cash
     cleared_trades = 0
     cleared_reviews = 0
     if payload.clear_trades:
@@ -115,8 +190,13 @@ def reset_account(payload: AccountResetRequest, session: Session = Depends(get_s
         for trade in trades:
             session.delete(trade)
         cleared_trades = len(trades)
-        session.commit()
-
+        account.settled_cash = account.reset_offset = account.retained_pnl = Decimal("0")
+    elif payload.starting_cash is not None:
+        net = realized_balance(session) + account.settled_cash
+        account.retained_pnl += net + account.reset_offset
+        account.reset_offset = -net
+    account.initialized = True
+    session.commit()
     return AccountResetResult(cleared_trades=cleared_trades, cleared_reviews=cleared_reviews)
 
 
@@ -126,12 +206,15 @@ def clear_session_trades(
     payload: SessionClearTradesRequest,
     session: Session = Depends(get_session),
 ) -> SessionClearTradesResult:
-    """
-    清除指定复盘会话的买卖记录与复盘记录。
-    若仍有持仓，先按当前复盘日与卖出成交价基准全部卖出结算，再删除记录；
-    返回 net_cash_delta 供前端并入本地初始资产，以保留结算后的资金结果。
-    """
-    replay_session = ensure_replay_session(session_id, session)
+    """Commit the settlement receipt, balance change and deletion together."""
+    account = account_row(session)
+    operation_id = payload.operation_id or str(uuid4())
+    prior = session.get(Settlement, operation_id)
+    if prior:
+        if prior.session_id != session_id or prior.result["request"] != payload.model_dump(mode="json"):
+            raise HTTPException(409, "结算编号与原请求不一致")
+        return SessionClearTradesResult.model_validate(prior.result["response"])
+    replay_session = ensure_replay_session(session_id, session, lock=True)
     instrument = session.get(Instrument, replay_session.instrument_id)
     if not instrument:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Instrument not found")
@@ -143,9 +226,9 @@ def clear_session_trades(
             detail="sell_price_basis must be one of high, low, open, close, mid",
         )
 
-    existing_trades = list(
-        session.exec(select(Trade).where(Trade.session_id == session_id).order_by(Trade.trade_date, Trade.id)).all()
-    )
+    existing_trades = validate_timeline(session_id, session)
+    if existing_trades and existing_trades[-1].trade_date > replay_session.current_date:
+        raise HTTPException(409, f"存在未来交易，请先推进复盘日至 {existing_trades[-1].trade_date} 或之后再结算")
     position = calculate_fifo_position(existing_trades)
 
     settled_quantity = Decimal("0")
@@ -194,9 +277,7 @@ def clear_session_trades(
     for trade in trades:
         session.delete(trade)
 
-    session.commit()
-
-    return SessionClearTradesResult(
+    result = SessionClearTradesResult(
         cleared_trades=len(trades),
         cleared_reviews=len(reviews),
         settled_quantity=float(settled_quantity),
@@ -207,6 +288,17 @@ def clear_session_trades(
         instrument_id=replay_session.instrument_id,
         session_id=session_id,
     )
+    account.settled_cash += net_cash_delta
+    account.initialized = True
+    session.add(Settlement(
+        operation_id=operation_id, session_id=session_id, amount=net_cash_delta,
+        result={"request": payload.model_dump(mode="json"), "response": result.model_dump(mode="json")},
+    ))
+    if payload.delete_session:
+        session.flush()
+        session.delete(replay_session)
+    session.commit()
+    return result
 
 
 @router.post("/api/replay-sessions/{session_id}/import", response_model=SessionImportResult)
@@ -215,7 +307,7 @@ def import_session_records(
     payload: SessionImportRequest,
     session: Session = Depends(get_session),
 ) -> SessionImportResult:
-    replay_session = ensure_replay_session(session_id, session)
+    replay_session = ensure_replay_session(session_id, session, lock=True)
 
     if payload.replace:
         existing_reviews = list(session.exec(select(TradeReview).where(TradeReview.session_id == session_id)).all())
@@ -231,13 +323,6 @@ def import_session_records(
         key=lambda item: (item.trade_date, item.export_id if item.export_id is not None else 0),
     )
     id_map: dict[str, int] = {}
-    open_quantity = Decimal("0")
-    if not payload.replace:
-        existing = list(
-            session.exec(select(Trade).where(Trade.session_id == session_id).order_by(Trade.trade_date, Trade.id)).all()
-        )
-        open_quantity = Decimal(str(calculate_fifo_position(existing).quantity))
-
     for item in ordered_trades:
         side = item.side.lower().strip()
         if side in {"买入", "buy"}:
@@ -246,22 +331,12 @@ def import_session_records(
             side = "sell"
         else:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"unsupported trade side: {item.side}")
-        if item.quantity <= 0:
-            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="quantity must be greater than 0")
+        if not valid_quantity(item.quantity):
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="交易数量必须为正数且最多四位小数")
         if item.price < 0:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="price must not be negative")
         if item.fee < 0:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="fee must not be negative")
-
-        if side == "buy":
-            open_quantity += item.quantity
-        else:
-            if item.quantity > open_quantity:
-                raise HTTPException(
-                    status_code=status.HTTP_400_BAD_REQUEST,
-                    detail=f"sell quantity exceeds position on {item.trade_date}",
-                )
-            open_quantity -= item.quantity
 
         price_rule = (item.price_rule or "").strip() or f"{side}_import"
         trade = Trade(
@@ -281,6 +356,7 @@ def import_session_records(
         if item.export_id is not None:
             id_map[str(item.export_id)] = int(trade.id)
 
+    validate_timeline(session_id, session)
     imported_reviews = 0
     for review_item in payload.reviews:
         title = review_item.title.strip()
@@ -333,24 +409,20 @@ def list_trades(session_id: int, session: Session = Depends(get_session)) -> lis
 
 @router.post("/api/replay-sessions/{session_id}/trades", response_model=TradeRead, status_code=status.HTTP_201_CREATED)
 def create_trade(session_id: int, payload: TradeCreate, session: Session = Depends(get_session)) -> Trade:
-    replay_session = ensure_replay_session(session_id, session)
+    replay_session = ensure_replay_session(session_id, session, lock=True)
+    if payload.expected_date is not None and payload.expected_date != replay_session.current_date:
+        raise HTTPException(409, "复盘日期已变化，请重新同步后再下单")
     side = payload.side.lower()
     if side not in {"buy", "sell"}:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="side must be buy or sell")
-    if payload.quantity <= 0:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="quantity must be greater than 0")
+    if not valid_quantity(payload.quantity):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="交易数量必须为正数且最多四位小数")
     if payload.fee < 0:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="fee must not be negative")
 
     current_bar = get_current_bar(replay_session, session)
     price_rule, basis = normalize_price_rule(side, payload.price_rule)
     price = resolve_trade_price(current_bar, basis)
-
-    if side == "sell":
-        existing_trades = list_session_trades_until(session_id, replay_session.current_date, session)
-        current_position = calculate_fifo_position(existing_trades)
-        if current_position.quantity < payload.quantity:
-            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="sell quantity exceeds current position")
 
     trade = Trade(
         session_id=replay_session.id,
@@ -365,6 +437,7 @@ def create_trade(session_id: int, payload: TradeCreate, session: Session = Depen
         emotion_score=payload.emotion_score,
     )
     session.add(trade)
+    validate_timeline(session_id, session)
     session.commit()
     session.refresh(trade)
     return trade
@@ -389,7 +462,10 @@ def delete_trade(trade_id: int, session: Session = Depends(get_session)) -> None
     trade = session.get(Trade, trade_id)
     if not trade:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Trade not found")
+    session_id = trade.session_id
+    ensure_replay_session(session_id, session, lock=True)
     session.delete(trade)
+    validate_timeline(session_id, session)
     session.commit()
 
 
@@ -422,7 +498,7 @@ def list_trade_reviews(session_id: int, session: Session = Depends(get_session))
 
 @router.post("/api/replay-sessions/{session_id}/reviews", response_model=TradeReviewRead, status_code=status.HTTP_201_CREATED)
 def create_trade_review(session_id: int, payload: TradeReviewCreate, session: Session = Depends(get_session)) -> TradeReview:
-    ensure_replay_session(session_id, session)
+    ensure_replay_session(session_id, session, lock=True)
     validate_review_trade(session_id, payload.start_trade_id, session)
     validate_review_trade(session_id, payload.end_trade_id, session)
 
@@ -441,8 +517,8 @@ def create_trade_review(session_id: int, payload: TradeReviewCreate, session: Se
     return review
 
 
-def ensure_replay_session(session_id: int, session: Session) -> ReplaySession:
-    replay_session = session.get(ReplaySession, session_id)
+def ensure_replay_session(session_id: int, session: Session, *, lock: bool = False) -> ReplaySession:
+    replay_session = session.get(ReplaySession, session_id, with_for_update=lock, populate_existing=lock)
     if not replay_session:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Replay session not found")
     return replay_session

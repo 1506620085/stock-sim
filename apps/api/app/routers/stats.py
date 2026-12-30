@@ -209,10 +209,9 @@ def build_tag_stats(
         end_date = end_trade.trade_date.isoformat() if end_trade is not None else None
 
         snapshot = review.metrics_snapshot if isinstance(review.metrics_snapshot, dict) else {}
-        if not start_date:
-            start_date = coerce_snapshot_date(snapshot.get("startDate"))
-        if not end_date:
-            end_date = coerce_snapshot_date(snapshot.get("endDate"))
+        # Automatic ranges are fixed at save time, even if more trades are added.
+        start_date = coerce_snapshot_date(snapshot.get("startDate")) or start_date
+        end_date = coerce_snapshot_date(snapshot.get("endDate")) or end_date
 
         pnl = float(parse_decimal_metric(snapshot, "pnl"))
         symbol_code = instrument.code if instrument else None

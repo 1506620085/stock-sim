@@ -4,7 +4,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlmodel import Session, select
 
 from app.core.database import get_session
-from app.models import FeeTemplate, Instrument, ReplaySession
+from app.models import FeeTemplate, Instrument, ReplaySession, Trade
 from app.schemas import ReplaySessionCreate, ReplaySessionRead, ReplaySessionUpdate
 
 router = APIRouter(prefix="/api/replay-sessions", tags=["replay-sessions"])
@@ -72,9 +72,11 @@ def update_replay_session(session_id: int, payload: ReplaySessionUpdate, session
 
 @router.delete("/{session_id}", status_code=status.HTTP_204_NO_CONTENT)
 def delete_replay_session(session_id: int, session: Session = Depends(get_session)) -> None:
-    replay_session = session.get(ReplaySession, session_id)
+    replay_session = session.get(ReplaySession, session_id, with_for_update=True)
     if not replay_session:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Replay session not found")
+    if session.exec(select(Trade.id).where(Trade.session_id == session_id).limit(1)).first() is not None:
+        raise HTTPException(status_code=409, detail="请先结算会话内的交易")
     session.delete(replay_session)
     session.commit()
 

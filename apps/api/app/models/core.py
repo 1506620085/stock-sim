@@ -174,3 +174,25 @@ class TradingRule(SQLModel, table=True):
     sort_order: int = Field(default=0, sa_column=Column(Integer, nullable=False))
     created_at: datetime = Field(default_factory=utc_now, sa_column=timestamp_column())
     updated_at: datetime = Field(default_factory=utc_now, sa_column=timestamp_column())
+
+
+class SimulationAccount(SQLModel, table=True):
+    __tablename__ = "simulation_account"
+
+    id: int = Field(primary_key=True)
+    starting_cash: Decimal = Field(default=Decimal("100000"), max_digits=24, decimal_places=8)
+    settled_cash: Decimal = Field(default=Decimal("0"), max_digits=24, decimal_places=8)
+    reset_offset: Decimal = Field(default=Decimal("0"), max_digits=24, decimal_places=8)
+    retained_pnl: Decimal = Field(default=Decimal("0"), max_digits=24, decimal_places=8)
+    initialized: bool = False
+
+
+class Settlement(SQLModel, table=True):
+    # No foreign key: the receipt must survive deletion of the replay session.
+    __tablename__ = "settlements"
+
+    operation_id: str = Field(primary_key=True, max_length=64)
+    session_id: int = Field(sa_column=Column(BigInteger, nullable=False))
+    amount: Decimal = Field(max_digits=24, decimal_places=8)
+    result: dict[str, Any] = Field(sa_column=Column(JSONB, nullable=False))
+    created_at: datetime = Field(default_factory=utc_now, sa_column=timestamp_column())

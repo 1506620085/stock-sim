@@ -16,11 +16,11 @@ export function calculateAvailableCash(
   }, startingCash + settledCashAdjustment + equityResetOffset);
 }
 
-/** 按标的 FIFO 计算未平仓持仓成本（含买入费用摊入） */
+/** 按会话 FIFO 计算未平仓持仓成本（含买入费用摊入） */
 export function calculateOpenPositionBookCost(trades: TradeRecord[]) {
   const groups = new Map<string, TradeRecord[]>();
   for (const trade of trades) {
-    const key = String(trade.instrumentId ?? trade.code ?? trade.sessionId ?? "unknown");
+    const key = trade.sessionId != null ? `session:${trade.sessionId}` : `instrument:${trade.instrumentId ?? trade.code}`;
     const list = groups.get(key);
     if (list) list.push(trade);
     else groups.set(key, [trade]);
