@@ -1,5 +1,6 @@
-from collections import defaultdict
-from decimal import Decimal
+from collections import defaultdict, deque
+from datetime import date
+from decimal import Decimal, ROUND_HALF_UP
 from uuid import uuid4
 
 from fastapi import APIRouter, Depends, HTTPException, status
@@ -71,6 +72,17 @@ def normalize_price_rule(side: str, price_rule: str | None) -> tuple[str, str]:
     return f"{side}_{basis}", basis
 
 
+def session_fee_template(session: Session, replay_session: ReplaySession, asset_type: str) -> FeeTemplate | None:
+    template = session.get(FeeTemplate, replay_session.fee_template_id) if replay_session.fee_template_id else None
+    if template is None:
+        template = session.exec(select(FeeTemplate).where(
+            FeeTemplate.asset_type == asset_type, FeeTemplate.is_default.is_(True)
+        )).first()
+    if template and template.asset_type != asset_type:
+        raise HTTPException(409, "费率模板与标的类型不匹配")
+    return template
+
+
 def calculate_template_trade_fee(side: str, price: Decimal, quantity: Decimal, template: FeeTemplate | None, asset_type: str) -> Decimal:
     if template is None or quantity <= 0 or price <= 0:
         return Decimal("0")
@@ -88,7 +100,96 @@ def calculate_template_trade_fee(side: str, price: Decimal, quantity: Decimal, t
         if side == "sell" and asset_type == "stock"
         else Decimal("0")
     )
-    return (commission + transfer_fee + stamp_tax).quantize(Decimal("0.01"))
+    return (commission + transfer_fee + stamp_tax).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+
+
+def review_snapshot(session: Session, replay: ReplaySession, trades: list[Trade],
+                    start_id: int | None, end_id: int | None, options: dict, *, importing=False) -> dict:
+    """Rebuild FIFO costs and daily marks from stored executions, never from submitted totals."""
+    basis = options.get("sellPriceBasis", "low")
+    if not isinstance(basis, str) or basis not in PRICE_BASIS_OPTIONS:
+        raise HTTPException(400, "无效的复盘估值方式")
+    indices = {t.id: i for i, t in enumerate(trades)}
+    start = 0 if start_id is None else indices.get(start_id, -1)
+    if end_id is not None:
+        end = indices.get(end_id, -1)
+        if end < 0:
+            raise HTTPException(400, "无效的复盘终点")
+        until = trades[end].trade_date
+    else:
+        if options.get("endDate"):
+            try:
+                until = date.fromisoformat(str(options["endDate"]))
+            except ValueError:
+                raise HTTPException(400, "无效的复盘日期")
+        elif replay.hide_future and not importing:
+            until = replay.current_date
+        else:
+            until = session.exec(select(KlineDaily.trade_date).where(
+                KlineDaily.instrument_id == replay.instrument_id, KlineDaily.adjust_type == replay.adjust_type
+            ).order_by(KlineDaily.trade_date.desc())).first()
+        if not until:
+            raise HTTPException(400, "缺少复盘行情")
+        end = sum(t.trade_date <= until for t in trades) - 1
+    if start < 0 or end < start or (not importing and replay.hide_future and until > replay.current_date):
+        raise HTTPException(400, "复盘区间无效或超出当前复盘日")
+
+    first = trades[start].trade_date
+    bars = session.exec(select(KlineDaily).where(
+        KlineDaily.instrument_id == replay.instrument_id, KlineDaily.adjust_type == replay.adjust_type,
+        KlineDaily.trade_date >= first, KlineDaily.trade_date <= until,
+    ).order_by(KlineDaily.trade_date, KlineDaily.source_updated_at)).all()
+    marks = {b.trade_date: resolve_trade_price(b, basis) for b in bars}
+    if until not in marks or any(t.trade_date not in marks for t in trades[start:end + 1]):
+        raise HTTPException(400, "复盘成交日或估值日缺少对应复权行情")
+
+    lots = deque()
+    quantity = cost = invested = proceeds = fees = loss = Decimal(0)
+
+    def apply(t: Trade):
+        nonlocal quantity, cost
+        if t.side == "buy":
+            amount = t.price * t.quantity + t.fee
+            lots.append((t.quantity, amount / t.quantity))
+            cost += amount
+            quantity += t.quantity
+            return
+        remaining = t.quantity
+        while remaining:
+            if not lots:
+                raise HTTPException(409, "复盘区间持仓不足")
+            size, unit = lots.popleft()
+            matched = min(size, remaining)
+            cost -= unit * matched
+            quantity -= matched
+            remaining -= matched
+            if size > matched:
+                lots.appendleft((size - matched, unit))
+        if not lots:
+            cost = Decimal(0)
+
+    for t in trades[:start]:
+        apply(t)
+    opening = cost
+    cursor = start
+    for day, mark in marks.items():
+        while cursor <= end and trades[cursor].trade_date == day:
+            t = trades[cursor]
+            apply(t)
+            if t.side == "buy":
+                invested -= trade_cash_delta(t)
+            else:
+                proceeds += trade_cash_delta(t)
+            fees += t.fee
+            cursor += 1
+        loss = min(loss, mark * quantity - cost)
+    closing = marks[until] * quantity
+    capital = opening + invested
+    pnl = proceeds + closing - capital
+    return dict(version=2, valid=True, startDate=first.isoformat(), endDate=until.isoformat(),
+                sellPriceBasis=basis, openingCost=float(opening), closingValue=float(closing),
+                invested=float(invested), proceeds=float(proceeds), fee=float(fees), pnl=float(pnl),
+                pnlRate=float(pnl * 100 / capital) if capital else 0, maxFloatingLoss=float(loss))
 
 
 def trade_cash_delta(trade: Trade) -> Decimal:
@@ -154,19 +255,26 @@ def valid_quantity(value: Decimal) -> bool:
     return 0 < value < Decimal("1e20") and value == value.quantize(Decimal("0.0001"))
 
 
-def validate_timeline(session_id: int, session: Session) -> list[Trade]:
+def validate_timeline(session_id: int, session: Session, account: SimulationAccount | None = None) -> list[Trade]:
     # Called with the session row locked. Include later trades after rewinding.
     session.flush()
     trades = list(session.exec(
         select(Trade).where(Trade.session_id == session_id).order_by(Trade.trade_date, Trade.id)
     ).all())
     quantity = Decimal("0")
+    cash = account.starting_cash + account.settled_cash + account.reset_offset if account else None
     for trade in trades:
         quantity += trade.quantity if trade.side == "buy" else -trade.quantity
         if trade.quantity <= 0 or quantity < 0:
             detail = f"{trade.trade_date} 持仓不足或数量无效，请检查该日及之后的交易"
             session.rollback()
             raise HTTPException(409, detail)
+        if cash is not None:
+            cash += trade_cash_delta(trade)
+            if cash < 0:
+                detail = f"{trade.trade_date} 可用资金不足，请检查该日及之后的交易"
+                session.rollback()
+                raise HTTPException(409, detail)
     return trades
 
 
@@ -240,9 +348,7 @@ def clear_session_trades(
         current_bar = get_current_bar(replay_session, session)
         settle_price = resolve_trade_price(current_bar, basis)
         settled_quantity = position.quantity
-        fee_template = (
-            session.get(FeeTemplate, replay_session.fee_template_id) if replay_session.fee_template_id else None
-        )
+        fee_template = session_fee_template(session, replay_session, instrument.asset_type)
         settle_fee = calculate_template_trade_fee(
             "sell",
             settle_price,
@@ -307,13 +413,35 @@ def import_session_records(
     payload: SessionImportRequest,
     session: Session = Depends(get_session),
 ) -> SessionImportResult:
+    if payload.replace and not payload.trades:
+        raise HTTPException(400, "部分导出或空文件不能覆盖会话，请使用完整备份")
+    ids = set()
+    for row, item in enumerate(payload.trades, 2):
+        if item.side.lower().strip() not in {"买入", "卖出", "buy", "sell"} or len(item.price_rule.strip()) > 24:
+            raise HTTPException(400, f"买卖记录第 {row} 行方向或定价规则无效")
+        if item.export_id is not None:
+            if item.export_id <= 0 or item.export_id in ids:
+                raise HTTPException(400, f"买卖记录第 {row} 行成交ID无效或重复")
+            ids.add(item.export_id)
+        if not valid_quantity(item.quantity) or not (0 < item.price < 10**14 and 0 <= item.fee < 10**14):
+            raise HTTPException(400, f"买卖记录第 {row} 行价格、数量或手续费无效")
+        if any(v != v.quantize(Decimal("0.0001")) for v in (item.price, item.fee)):
+            raise HTTPException(400, f"买卖记录第 {row} 行价格和手续费最多四位小数")
+    for row, review in enumerate(payload.reviews, 2):
+        if not review.title.strip() or len(review.title) > 128:
+            raise HTTPException(400, f"复盘记录第 {row} 行标题无效")
+        if any(i is not None and i not in ids for i in (review.start_export_id, review.end_export_id)):
+            raise HTTPException(400, f"复盘记录第 {row} 行引用的成交ID不存在")
+    account = account_row(session, read_only=True)
     replay_session = ensure_replay_session(session_id, session, lock=True)
 
     if payload.replace:
         existing_reviews = list(session.exec(select(TradeReview).where(TradeReview.session_id == session_id)).all())
+        existing_trades = list(session.exec(select(Trade).where(Trade.session_id == session_id)).all())
+        if not payload.full_backup and (existing_trades or existing_reviews):
+            raise HTTPException(409, "未标记为完整备份，旧文件请导入空会话")
         for review in existing_reviews:
             session.delete(review)
-        existing_trades = list(session.exec(select(Trade).where(Trade.session_id == session_id)).all())
         for trade in existing_trades:
             session.delete(trade)
         session.flush()
@@ -331,13 +459,6 @@ def import_session_records(
             side = "sell"
         else:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=f"unsupported trade side: {item.side}")
-        if not valid_quantity(item.quantity):
-            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="交易数量必须为正数且最多四位小数")
-        if item.price < 0:
-            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="price must not be negative")
-        if item.fee < 0:
-            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="fee must not be negative")
-
         price_rule = (item.price_rule or "").strip() or f"{side}_import"
         trade = Trade(
             session_id=replay_session.id,
@@ -356,7 +477,7 @@ def import_session_records(
         if item.export_id is not None:
             id_map[str(item.export_id)] = int(trade.id)
 
-    validate_timeline(session_id, session)
+    timeline = validate_timeline(session_id, session, account)
     imported_reviews = 0
     for review_item in payload.reviews:
         title = review_item.title.strip()
@@ -375,7 +496,8 @@ def import_session_records(
             title=title,
             note=review_item.note,
             tags=review_item.tags,
-            metrics_snapshot=review_item.metrics_snapshot,
+            metrics_snapshot=review_snapshot(session, replay_session, timeline, start_trade_id, end_trade_id,
+                                             review_item.metrics_snapshot, importing=True),
         )
         session.add(review)
         imported_reviews += 1
@@ -409,10 +531,23 @@ def list_trades(session_id: int, session: Session = Depends(get_session)) -> lis
 
 @router.post("/api/replay-sessions/{session_id}/trades", response_model=TradeRead, status_code=status.HTTP_201_CREATED)
 def create_trade(session_id: int, payload: TradeCreate, session: Session = Depends(get_session)) -> Trade:
+    account = account_row(session, read_only=True)
     replay_session = ensure_replay_session(session_id, session, lock=True)
+    side = payload.side.lower()
+    price_rule, basis = normalize_price_rule(side, payload.price_rule)
+    if payload.request_id is not None:
+        prior = session.exec(select(Trade).where(
+            Trade.session_id == session_id, Trade.request_id == payload.request_id
+        )).first()
+        if prior:
+            if (prior.side, prior.quantity, prior.price_rule, prior.note, prior.emotion_score, prior.trade_date) != (
+                side, payload.quantity, price_rule, payload.note, payload.emotion_score,
+                payload.expected_date or replay_session.current_date,
+            ):
+                raise HTTPException(409, "下单编号已用于不同交易")
+            return prior
     if payload.expected_date is not None and payload.expected_date != replay_session.current_date:
         raise HTTPException(409, "复盘日期已变化，请重新同步后再下单")
-    side = payload.side.lower()
     if side not in {"buy", "sell"}:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="side must be buy or sell")
     if not valid_quantity(payload.quantity):
@@ -421,8 +556,14 @@ def create_trade(session_id: int, payload: TradeCreate, session: Session = Depen
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="fee must not be negative")
 
     current_bar = get_current_bar(replay_session, session)
-    price_rule, basis = normalize_price_rule(side, payload.price_rule)
-    price = resolve_trade_price(current_bar, basis)
+    price = resolve_trade_price(current_bar, basis).quantize(Decimal("0.0001"), rounding=ROUND_HALF_UP)
+    if price <= 0:
+        raise HTTPException(400, "成交价必须大于零")
+    instrument = session.get(Instrument, replay_session.instrument_id)
+    template = session_fee_template(session, replay_session, instrument.asset_type)
+    if payload.expected_template_id is not None and (not template or template.id != payload.expected_template_id):
+        raise HTTPException(409, "费率模板尚未同步，请核对后重试")
+    fee = calculate_template_trade_fee(side, price, payload.quantity, template, instrument.asset_type)
 
     trade = Trade(
         session_id=replay_session.id,
@@ -432,12 +573,13 @@ def create_trade(session_id: int, payload: TradeCreate, session: Session = Depen
         quantity=payload.quantity,
         price=price,
         price_rule=price_rule,
-        fee=payload.fee,
+        fee=fee,
+        request_id=payload.request_id,
         note=payload.note,
         emotion_score=payload.emotion_score,
     )
     session.add(trade)
-    validate_timeline(session_id, session)
+    validate_timeline(session_id, session, account)
     session.commit()
     session.refresh(trade)
     return trade
@@ -463,9 +605,10 @@ def delete_trade(trade_id: int, session: Session = Depends(get_session)) -> None
     if not trade:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Trade not found")
     session_id = trade.session_id
+    account = account_row(session, read_only=True)
     ensure_replay_session(session_id, session, lock=True)
     session.delete(trade)
-    validate_timeline(session_id, session)
+    validate_timeline(session_id, session, account)
     session.commit()
 
 
@@ -498,9 +641,8 @@ def list_trade_reviews(session_id: int, session: Session = Depends(get_session))
 
 @router.post("/api/replay-sessions/{session_id}/reviews", response_model=TradeReviewRead, status_code=status.HTTP_201_CREATED)
 def create_trade_review(session_id: int, payload: TradeReviewCreate, session: Session = Depends(get_session)) -> TradeReview:
-    ensure_replay_session(session_id, session, lock=True)
-    validate_review_trade(session_id, payload.start_trade_id, session)
-    validate_review_trade(session_id, payload.end_trade_id, session)
+    replay = ensure_replay_session(session_id, session, lock=True)
+    trades = list_trades(session_id, session)
 
     review = TradeReview(
         session_id=session_id,
@@ -509,7 +651,8 @@ def create_trade_review(session_id: int, payload: TradeReviewCreate, session: Se
         title=payload.title,
         note=payload.note,
         tags=payload.tags,
-        metrics_snapshot=payload.metrics_snapshot,
+        metrics_snapshot=review_snapshot(session, replay, trades, payload.start_trade_id, payload.end_trade_id,
+                                         payload.metrics_snapshot),
     )
     session.add(review)
     session.commit()

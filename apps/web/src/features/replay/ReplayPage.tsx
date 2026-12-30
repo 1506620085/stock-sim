@@ -446,10 +446,11 @@ export function ReplayPage() {
       const blob = await buildReplayExcelBlob({
         instrument: activeInstrument,
         sessionId: replaySession.id,
+        fullBackup: !hideFuture,
         trades: visibleTrades,
         reviews: visibleReviews,
       });
-      downloadBlob(blob, buildReplayExcelFilename(activeInstrument.code));
+      downloadBlob(blob, buildReplayExcelFilename(activeInstrument.code, !hideFuture));
       showSuccess(`已导出 ${visibleTrades.length} 条买卖、${visibleReviews.length} 条复盘记录`);
     } catch (error) {
       showError(error instanceof Error ? error.message : "导出 Excel 失败");
@@ -471,7 +472,11 @@ export function ReplayPage() {
     setExcelBusy(true);
     try {
       const payload = await parseReplayExcelFile(file);
-      if (!payload.trades.length && !payload.reviews.length) {
+      if (!payload.fullBackup && (activeTrades.length || tradeReviews.length)) {
+        showInfo("旧文件未标明导出范围，只能导入空会话。");
+        return;
+      }
+      if (!payload.trades.length) {
         showInfo("Excel 中没有可导入的买卖或复盘记录。");
         return;
       }
@@ -495,6 +500,7 @@ export function ReplayPage() {
     try {
       const result = await importSessionRecords(replaySession.id, {
         replace: true,
+        fullBackup: pendingImport.fullBackup,
         trades: pendingImport.trades,
         reviews: pendingImport.reviews,
       });
@@ -567,6 +573,7 @@ export function ReplayPage() {
   const [dateFailed, setDateFailed] = useState(false);
   const [submittingTrade, setSubmittingTrade] = useState(false);
   const dateRevision = useRef(0);
+  const pendingOrder = useRef<{ key: string; id: string } | null>(null);
   const tradeDisabled = !recordsReady || !account || excelBusy || deletingSessionBusy || submittingTrade ||
     loadingBars || syncingBars || loadingSession || datePending || dateFailed || !selectedBar ||
     replaySession?.currentDate !== selectedBar?.date;
@@ -876,22 +883,24 @@ export function ReplayPage() {
 
     setSubmittingTrade(true);
     try {
-      const createdTrade = await createSessionTrade(replaySession.id, activeCode, {
+      const order = {
         expectedDate: selectedBar.date,
         side: tradeSide,
         quantity: normalizedQuantity,
-        fee: selectedFeeTemplate
-          ? Number(calculateTradeFee(tradeSide, tradePrice, normalizedQuantity, templateToFeeSettings(selectedFeeTemplate)).toFixed(2))
-          : 0,
+        expectedTemplateId: selectedFeeTemplate?.id,
         note,
         priceRule: toTradePriceRule(tradeSide, activePriceBasis),
+      };
+      // Reuse the same key if a response was lost and the user retries this order.
+      const key = JSON.stringify([replaySession.id, order]);
+      if (pendingOrder.current?.key !== key) pendingOrder.current = { key, id: createId() };
+      const createdTrade = await createSessionTrade(replaySession.id, activeCode, {
+        ...order, requestId: pendingOrder.current.id,
       });
-      setTrades((items) => [
+      pendingOrder.current = null;
+      setTrades(items => items.some(item => item.id === createdTrade.id) ? items : [
         ...items,
-        {
-          ...createdTrade,
-          index: findBarIndexByDate(bars, createdTrade.date),
-        },
+        { ...createdTrade, index: findBarIndexByDate(bars, createdTrade.date) },
       ]);
       setNote("");
       showSuccess(tradeSide === "buy" ? "买入记录已保存" : "卖出记录已保存");
@@ -953,7 +962,7 @@ export function ReplayPage() {
                 <button
                   aria-label="导出 Excel"
                   className="text-button"
-                  disabled={excelBusy || !recordsReady || !activeInstrument}
+                  disabled={excelBusy || submittingTrade || !recordsReady || !activeInstrument}
                   onClick={() => void handleExportExcel()}
                   type="button"
                 >
@@ -964,7 +973,7 @@ export function ReplayPage() {
                 <button
                   aria-label="导入 Excel"
                   className="text-button"
-                  disabled={excelBusy || !recordsReady || !activeInstrument}
+                  disabled={excelBusy || submittingTrade || !recordsReady || !activeInstrument}
                   onClick={handleImportExcelClick}
                   type="button"
                 >
@@ -1137,7 +1146,7 @@ export function ReplayPage() {
         confirmLabel={excelBusy ? "导入中…" : "确认导入"}
         message={
           pendingImport
-            ? `将覆盖当前会话已有记录，导入买卖 ${pendingImport.trades.length} 条、复盘 ${pendingImport.reviews.length} 条。此操作不可撤销。`
+            ? `${hideFuture ? "将覆盖当前会话全部记录，包括隐藏的未来记录。" : `当前会话已有买卖 ${activeTrades.length} 条、复盘 ${tradeReviews.length} 条，将全部覆盖。`}导入买卖 ${pendingImport.trades.length} 条、复盘 ${pendingImport.reviews.length} 条。此操作不可撤销。`
             : ""
         }
         onCancel={() => {

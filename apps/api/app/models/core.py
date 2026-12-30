@@ -87,7 +87,11 @@ class ReplaySession(SQLModel, table=True):
 
 class Trade(SQLModel, table=True):
     __tablename__ = "trades"
-    __table_args__ = (Index("ix_trades_session_date", "session_id", "trade_date"),)
+    __table_args__ = (
+        Index("ix_trades_session_date", "session_id", "trade_date"),
+        UniqueConstraint("session_id", "request_id", name="uq_trade_request"),
+    )
+    request_id: str | None = Field(default=None, max_length=64)
 
     id: int | None = Field(default=None, sa_column=Column(BigInteger, primary_key=True, autoincrement=True))
     session_id: int = Field(sa_column=Column(BigInteger, ForeignKey("replay_sessions.id", ondelete="CASCADE"), nullable=False))

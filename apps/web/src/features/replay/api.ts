@@ -264,6 +264,7 @@ export async function importSessionRecords(
   sessionId: number,
   payload: {
     replace?: boolean;
+    fullBackup: boolean;
     trades: Array<{
       exportId: number | null;
       tradeDate: string;
@@ -292,6 +293,7 @@ export async function importSessionRecords(
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         replace: payload.replace ?? true,
+        full_backup: payload.fullBackup,
         trades: payload.trades.map((trade) => ({
           export_id: trade.exportId,
           trade_date: trade.tradeDate,
@@ -326,7 +328,8 @@ export async function createSessionTrade(
   payload: {
     side: TradeSide;
     quantity: number;
-    fee: number;
+    requestId: string;
+    expectedTemplateId?: number;
     note: string;
     emotionScore?: number | null;
     priceRule?: string;
@@ -339,7 +342,8 @@ export async function createSessionTrade(
     body: JSON.stringify({
       side: payload.side,
       quantity: payload.quantity,
-      fee: payload.fee,
+      request_id: payload.requestId,
+      expected_template_id: payload.expectedTemplateId,
       note: payload.note,
       emotion_score: payload.emotionScore ?? null,
       price_rule: payload.priceRule ?? null,

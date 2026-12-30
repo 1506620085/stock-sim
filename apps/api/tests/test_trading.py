@@ -9,13 +9,13 @@ from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.compiler import compiles
 from sqlmodel import SQLModel, Session, create_engine, select
 
-from app.models.core import Instrument, KlineDaily, ReplaySession, SimulationAccount, Settlement, Trade
+from app.models.core import FeeTemplate, Instrument, KlineDaily, ReplaySession, SimulationAccount, Settlement, Trade
 from app.routers.stats import get_stats_summary
 from app.routers.trades import (
-    LegacyBalance, clear_session_trades, create_trade, delete_trade, get_account, import_legacy_balance,
+    LegacyBalance, clear_session_trades, create_trade, create_trade_review, delete_trade, get_account, import_legacy_balance,
     import_session_records, reset_account,
 )
-from app.schemas import AccountResetRequest, SessionClearTradesRequest, SessionImportRequest, TradeCreate
+from app.schemas import AccountResetRequest, SessionClearTradesRequest, SessionImportRequest, TradeCreate, TradeReviewCreate
 from app.services.replay.pnl import calculate_fifo_position, calculate_closed_trade_details
 
 
@@ -55,6 +55,45 @@ class TradingTests(unittest.TestCase):
         self.db.commit()
         return create_trade(sid, TradeCreate(side=side, quantity=quantity, expected_date=day), self.db)
 
+    def test_backdated_buy_cannot_overdraw_future_cash(self):
+        self.trade(D3, "buy", quantity=8000)
+        with self.assertRaises(HTTPException) as error:
+            self.trade(D1, "buy", quantity=500)
+        self.assertEqual(error.exception.status_code, 409)
+        self.assertEqual(self.db.exec(select(Trade)).one().trade_date, D3)
+
+    def test_fee_and_request_identity(self):
+        self.db.add(FeeTemplate(name="fee", asset_type="stock", is_default=True, commission_rate=0,
+                                min_commission=5, stamp_tax_rate=Decimal("0.05")))
+        self.db.commit()
+        request = TradeCreate(request_id="r1", side="buy", quantity=100, fee=999)
+        first = create_trade(1, request, self.db)
+        self.assertEqual(first.fee, 5)
+        self.assertEqual(create_trade(1, request, self.db).id, first.id)
+        with self.assertRaises(HTTPException):
+            create_trade(1, request.model_copy(update={"quantity": 200}), self.db)
+        self.assertEqual(self.trade(D2, "sell").fee, Decimal("5.55"))
+        self.assertEqual(len(self.db.exec(select(Trade)).all()), 2)
+
+    def test_import_protection(self):
+        self.trade(D1, "buy")
+        row = dict(side="buy", trade_date=D2, quantity=100, price=11, export_id=2)
+        for full, items in [(False, [row]), (True, [row, row]), (True, [dict(row, price=0)]),
+                            (True, [dict(row, quantity=10000)])]:
+            with self.assertRaises(HTTPException):
+                import_session_records(1, SessionImportRequest(full_backup=full, trades=items), self.db)
+            self.assertEqual(self.db.exec(select(Trade)).one().trade_date, D1)
+
+    def test_review_recomputes_opening_cost_and_mark(self):
+        self.trade(D1, "buy")
+        sale = self.trade(D2, "sell", quantity=50)
+        self.db.get(ReplaySession, 1).current_date = D3
+        self.db.commit()
+        request = TradeReviewCreate(title="test", start_trade_id=sale.id, metrics_snapshot={"pnl": 999})
+        metrics = create_trade_review(1, request, self.db).metrics_snapshot
+        self.assertEqual((metrics["openingCost"], metrics["closingValue"], metrics["pnl"]), (1000, 600, 150))
+        self.assertEqual(metrics["pnlRate"], 15)
+
     def test_rewind_and_delete(self):
         buy_id = self.trade(D1, "buy").id
         self.trade(D3, "sell")
@@ -69,7 +108,7 @@ class TradingTests(unittest.TestCase):
     def test_import_rechecks_merged_timeline(self):
         self.trade(D2, "buy")
         for replace in [False, True]:
-            payload = SessionImportRequest(replace=replace, trades=[
+            payload = SessionImportRequest(replace=replace, full_backup=True, trades=[
                 dict(side="sell", trade_date=D1, quantity=100, price=10)
             ])
             with self.assertRaises(HTTPException):

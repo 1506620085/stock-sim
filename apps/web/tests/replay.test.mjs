@@ -127,3 +127,16 @@ test("each note flushes independently and failed drafts survive remount and retr
   await reopened.drain();
   assert.equal(data.size, 0);
 });
+
+test("Excel round trip distinguishes full backups and rejects partial and invalid rows", async () => {
+  const { buildReplayExcelBlob, parseReplayExcelFile } = await load("tradeExcel");
+  const roundTrip = async (trades, fullBackup = true) => parseReplayExcelFile(await buildReplayExcelBlob({
+    instrument: { code: "600099", name: "Test" }, sessionId: 1, trades, reviews: [], fullBackup,
+  }));
+  const restored = await roundTrip([buy, sell]);
+  assert.equal(restored.fullBackup, true);
+  assert.deepEqual(restored.trades.map(t => t.exportId), [buy.id, sell.id]);
+  await assert.rejects(roundTrip([buy], false), /可见记录/);
+  await assert.rejects(roundTrip([buy, buy]), /第 3 行.*重复/);
+  await assert.rejects(roundTrip([{ ...buy, price: 0 }]), /第 2 行.*价格/);
+});

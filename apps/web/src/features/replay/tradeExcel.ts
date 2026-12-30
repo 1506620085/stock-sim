@@ -5,7 +5,7 @@
 import type ExcelJS from "exceljs";
 import type { Instrument, TradeRecord, TradeReview } from "./types";
 
-export const REPLAY_EXCEL_VERSION = "stock-sim-replay-excel-v1";
+export const REPLAY_EXCEL_VERSION = "stock-sim-replay-excel-v2";
 export const TRADE_SHEET_NAME = "买卖记录";
 export const REVIEW_SHEET_NAME = "复盘记录";
 export const GUIDE_SHEET_NAME = "说明";
@@ -77,6 +77,7 @@ export type ReplayExcelReview = {
 };
 
 export type ReplayExcelPayload = {
+  fullBackup: boolean;
   trades: ReplayExcelTrade[];
   reviews: ReplayExcelReview[];
 };
@@ -106,8 +107,8 @@ function toNumber(value: unknown, field: string): number {
 function toOptionalInt(value: unknown): number | null {
   if (value == null || value === "") return null;
   const parsed = Number(value);
-  if (!Number.isFinite(parsed)) return null;
-  return Math.trunc(parsed);
+  if (!Number.isSafeInteger(parsed) || parsed <= 0) throw new Error("成交ID必须是正整数");
+  return parsed;
 }
 
 function toDateText(value: unknown): string {
@@ -165,6 +166,7 @@ function metricText(snapshot: Record<string, unknown>, key: string): string {
 export async function buildReplayExcelBlob(options: {
   instrument: Instrument;
   sessionId: number;
+  fullBackup: boolean;
   trades: TradeRecord[];
   reviews: TradeReview[];
 }): Promise<Blob> {
@@ -181,13 +183,13 @@ export async function buildReplayExcelBlob(options: {
   styleHeaderRow(guide.getRow(1), 2);
   const guideRows: Array<[string, string]> = [
     ["模板版本", REPLAY_EXCEL_VERSION],
-    ["适用范围", "当前复盘会话的买卖记录与区间复盘记录"],
+    ["导出范围", options.fullBackup ? "完整备份" : "可见记录"],
     ["标的", `${instrument.code} ${instrument.name}`],
     ["会话ID", String(sessionId)],
     ["导出时间", new Date().toISOString()],
     ["日期格式", "YYYY-MM-DD，例如 2024-01-15"],
     ["方向取值", "买入 / 卖出"],
-    ["导入行为", "默认覆盖当前会话已有买卖与复盘记录"],
+    ["导入行为", options.fullBackup ? "导入将覆盖当前会话买卖与复盘记录" : "仅供查看，不能覆盖导入"],
     ["成交ID", "用于复盘记录关联起止成交；导入时按此映射新 ID"],
     ["性能提示", "请保持单表扁平结构，勿合并单元格"],
   ];
@@ -338,6 +340,11 @@ export async function parseReplayExcelFile(file: File): Promise<ReplayExcelPaylo
   const buffer = await file.arrayBuffer();
   await workbook.xlsx.load(buffer);
 
+  const guide = workbook.getWorksheet(GUIDE_SHEET_NAME);
+  const scope = guide?.getCell("A3").text === "导出范围" ? guide.getCell("B3").text : "";
+  const fullBackup = scope === "完整备份" && guide?.getCell("B2").text === REPLAY_EXCEL_VERSION;
+  if (scope && !fullBackup) throw new Error("可见记录不能覆盖导入，请关闭隐藏未来后重新导出完整备份");
+
   const tradeSheet = workbook.getWorksheet(TRADE_SHEET_NAME);
   if (!tradeSheet) {
     throw new Error(`缺少工作表「${TRADE_SHEET_NAME}」`);
@@ -350,21 +357,38 @@ export async function parseReplayExcelFile(file: File): Promise<ReplayExcelPaylo
   }
 
   const trades: ReplayExcelTrade[] = [];
+  const ids = new Set<number>();
   tradeSheet.eachRow({ includeEmpty: false }, (row, rowNumber) => {
     if (rowNumber === 1) return;
     const dateRaw = cellValue(row, tradeHeader, "日期");
     const sideRaw = cellValue(row, tradeHeader, "方向");
-    if ((dateRaw == null || dateRaw === "") && (sideRaw == null || sideRaw === "")) return;
-    trades.push({
-      exportId: toOptionalInt(cellValue(row, tradeHeader, "成交ID")),
-      tradeDate: toDateText(dateRaw),
-      side: parseSide(sideRaw),
-      price: toNumber(cellValue(row, tradeHeader, "价格"), "价格"),
-      quantity: toNumber(cellValue(row, tradeHeader, "数量"), "数量"),
-      fee: toNumber(cellValue(row, tradeHeader, "手续费") ?? 0, "手续费"),
-      priceRule: String(cellValue(row, tradeHeader, "定价规则") ?? "").trim() || "import",
-      note: String(cellValue(row, tradeHeader, "笔记") ?? "").trim() || null,
-    });
+    if (!row.actualCellCount) return;
+    try {
+      const trade: ReplayExcelTrade = {
+        exportId: toOptionalInt(cellValue(row, tradeHeader, "成交ID")),
+        tradeDate: toDateText(dateRaw),
+        side: parseSide(sideRaw),
+        price: toNumber(cellValue(row, tradeHeader, "价格"), "价格"),
+        quantity: toNumber(cellValue(row, tradeHeader, "数量"), "数量"),
+        fee: toNumber(cellValue(row, tradeHeader, "手续费") ?? 0, "手续费"),
+        priceRule: String(cellValue(row, tradeHeader, "定价规则") ?? "").trim() || "import",
+        note: String(cellValue(row, tradeHeader, "笔记") ?? "").trim() || null,
+      };
+      if (trade.exportId != null) {
+        if (ids.has(trade.exportId)) throw new Error("成交ID重复");
+        ids.add(trade.exportId);
+      }
+      const day = new Date(trade.tradeDate);
+      if (!Number.isFinite(day.getTime()) || day.toISOString().slice(0, 10) !== trade.tradeDate) {
+        throw new Error("日期无效");
+      }
+      if (trade.price <= 0 || trade.quantity <= 0 || trade.fee < 0) {
+        throw new Error("价格和数量须大于零，手续费不能为负");
+      }
+      trades.push(trade);
+    } catch (error) {
+      throw new Error(`买卖记录第 ${rowNumber} 行：${error instanceof Error ? error.message : "格式无效"}`);
+    }
   });
 
   const reviews: ReplayExcelReview[] = [];
@@ -377,22 +401,30 @@ export async function parseReplayExcelFile(file: File): Promise<ReplayExcelPaylo
     reviewSheet.eachRow({ includeEmpty: false }, (row, rowNumber) => {
       if (rowNumber === 1) return;
       const title = String(cellValue(row, reviewHeader, "标题") ?? "").trim();
-      if (!title) return;
-      reviews.push({
-        title,
-        note: String(cellValue(row, reviewHeader, "笔记") ?? "").trim() || null,
-        tags: parseTags(cellValue(row, reviewHeader, "标签")),
-        metricsSnapshot: parseMetricsSnapshot(row, reviewHeader),
-        startExportId: toOptionalInt(cellValue(row, reviewHeader, "起点成交ID")),
-        endExportId: toOptionalInt(cellValue(row, reviewHeader, "终点成交ID")),
-      });
+      if (!title) throw new Error(`复盘记录第 ${rowNumber} 行：缺少标题`);
+      try {
+        const review: ReplayExcelReview = {
+          title,
+          note: String(cellValue(row, reviewHeader, "笔记") ?? "").trim() || null,
+          tags: parseTags(cellValue(row, reviewHeader, "标签")),
+          metricsSnapshot: parseMetricsSnapshot(row, reviewHeader),
+          startExportId: toOptionalInt(cellValue(row, reviewHeader, "起点成交ID")),
+          endExportId: toOptionalInt(cellValue(row, reviewHeader, "终点成交ID")),
+        };
+        for (const id of [review.startExportId, review.endExportId]) {
+          if (id != null && !ids.has(id)) throw new Error("引用的成交ID不存在");
+        }
+        reviews.push(review);
+      } catch (error) {
+        throw new Error(`复盘记录第 ${rowNumber} 行：${error instanceof Error ? error.message : "格式无效"}`);
+      }
     });
   }
 
-  return { trades, reviews };
+  return { trades, reviews, fullBackup };
 }
 
-export function buildReplayExcelFilename(code: string) {
+export function buildReplayExcelFilename(code: string, fullBackup: boolean) {
   const stamp = new Date().toISOString().slice(0, 10);
-  return `复盘_${code}_${stamp}.xlsx`;
+  return `复盘_${fullBackup ? "完整备份" : "可见记录"}_${code}_${stamp}.xlsx`;
 }

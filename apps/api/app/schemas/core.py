@@ -102,6 +102,8 @@ class ReplaySessionRead(ReplaySessionCreate):
 
 
 class TradeCreate(SQLModel):
+    request_id: str | None = Field(default=None, min_length=1, max_length=64)
+    expected_template_id: int | None = None
     expected_date: date | None = None
     side: str
     quantity: Decimal
@@ -244,6 +246,7 @@ class ReviewImportItem(SQLModel):
 
 
 class SessionImportRequest(SQLModel):
+    full_backup: bool = False
     replace: bool = True
     trades: list[TradeImportItem] = Field(default_factory=list)
     reviews: list[ReviewImportItem] = Field(default_factory=list)
