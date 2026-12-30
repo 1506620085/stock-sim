@@ -10,7 +10,7 @@ const vite = await createServer({
 after(() => vite.close());
 
 const load = name => vite.ssrLoadModule("/src/features/replay/" + name + ".ts");
-const { calculateReviewMetrics, sessionTrades } = await load("reviewMetrics");
+const { calculateReviewMetrics, reviewsThrough, sessionTrades } = await load("reviewMetrics");
 const { calculateAccountEquity } = await load("tradeFunds");
 const { accountMetrics } = await load("account");
 
@@ -59,4 +59,71 @@ test("settlement and reset keep the same total P&L and return denominator", () =
   assert.equal(metrics.currentAssets, 50000);
   assert.equal(metrics.totalPnl, 150);
   assert.equal(metrics.returnRate, 0.3);
+});
+
+test("rewinding hides future snapshots, linked exits and ambiguous legacy reviews", () => {
+  const valid = { endTradeId: buy.id, metricsSnapshot: {} };
+  const future = { metricsSnapshot: { endDate: sell.date } };
+  const linked = { endTradeId: sell.id, metricsSnapshot: { endDate: buy.date } };
+  const rows = [valid, future, linked, { metricsSnapshot: {} }];
+  assert.deepEqual(reviewsThrough(rows, [buy, sell], buy.date), [valid]);
+  assert.deepEqual(reviewsThrough(rows, [buy, sell], sell.date), [valid, future, linked]);
+  assert.deepEqual(reviewsThrough(rows, [buy, sell]), []);
+});
+
+test("session date writes remain ordered across failures while other sessions progress", async t => {
+  const { updateReplaySession } = await load("api");
+  const calls = [];
+  let rejectFirst;
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    const { current_date } = JSON.parse(options.body);
+    calls.push(current_date);
+    if (calls.length === 1) return new Promise((_, reject) => { rejectFirst = reject; });
+    return Response.json({ id: 1, current_date });
+  });
+  const first = assert.rejects(updateReplaySession(1, { currentDate: buy.date }));
+  const next = updateReplaySession(1, { currentDate: sell.date });
+  await updateReplaySession(2, { currentDate: other.date });
+  assert.deepEqual(calls, [buy.date, other.date]);
+  rejectFirst(new Error("offline"));
+  await first;
+  assert.equal((await next).currentDate, sell.date);
+  assert.deepEqual(calls, [buy.date, other.date, sell.date]);
+});
+
+test("each note flushes independently and failed drafts survive remount and retry", async t => {
+  const { createDocSaves } = await vite.ssrLoadModule("/src/features/notes/docSaves.ts");
+  const original = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+  const data = new Map();
+  Object.defineProperty(globalThis, "localStorage", { configurable: true, value: {
+    getItem: key => data.get(key), setItem: (key, value) => data.set(key, value),
+    removeItem: key => data.delete(key),
+  } });
+  t.after(() => {
+    if (original) Object.defineProperty(globalThis, "localStorage", original);
+    else delete globalThis.localStorage;
+  });
+  const a = { id: 1, nodeType: "doc", createdAt: "a", title: "A", body: "" };
+  const b = { ...a, id: 2, title: "B" };
+  let release;
+  const writes = [];
+  const saves = createDocSaves(async (id, draft) => {
+    writes.push([id, draft.body]);
+    if (id === 2) throw new Error("offline");
+    if (draft.body === "first") await new Promise(resolve => { release = resolve; });
+  });
+  saves.schedule(a, { title: "A", body: "first" }, true);
+  saves.schedule(a, { title: "A", body: "latest" });
+  saves.schedule(b, { title: "B", body: "retry" });
+  const draining = saves.drain();
+  release();
+  await draining;
+  assert.deepEqual(writes, [[1, "first"], [2, "retry"], [1, "latest"]]);
+  assert.equal(saves.state(b), "failed");
+  const reopened = createDocSaves(async () => {});
+  assert.equal(reopened.restore(b).body, "retry");
+  assert.equal(reopened.state(b), "recovered");
+  reopened.schedule(b, { title: "B", body: "retry" }, true);
+  await reopened.drain();
+  assert.equal(data.size, 0);
 });

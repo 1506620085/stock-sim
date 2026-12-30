@@ -1,3 +1,4 @@
+import type { SaveState } from "./docSaves";
 import { useEffect, useRef, useState, type ChangeEvent, type ReactNode } from "react";
 import { EditorContent, useEditor, type Editor } from "@tiptap/react";
 import { getMarkRange } from "@tiptap/core";
@@ -54,7 +55,7 @@ type NoteEditorProps = {
   content: string;
   /** 侧栏标题，用于无 H1 旧数据回填，以及侧栏重命名同步 */
   documentTitle?: string;
-  saveState?: "idle" | "saving" | "saved";
+  saveState?: SaveState;
   onChange: (json: string, title: string) => void;
   onManualSave?: (json: string, title: string) => void;
 };
@@ -841,6 +842,8 @@ export function NoteEditor({ noteId, content, documentTitle = "", saveState = "i
   const editor = useEditor({
     extensions: [
       StarterKit.configure({
+        link: false,
+        underline: false,
         heading: { levels: [1, 2, 3, 4, 5, 6] },
       }),
       DocumentTitle,
@@ -1390,7 +1393,11 @@ export function NoteEditor({ noteId, content, documentTitle = "", saveState = "i
         </ToolbarButton>
         <span className="kb-toolbar-spacer" />
         <span className="kb-save-state" aria-live="polite">
-          {saveState === "saving" ? "保存中…" : saveState === "saved" ? "已自动保存" : ""}
+          {saveState === "saving" && "保存中…"}
+          {saveState === "pending" && "待保存"}
+          {saveState === "saved" && "已保存"}
+          {saveState === "failed" && <button type="button" onClick={handleManualSave}>保存失败，重试</button>}
+          {saveState === "recovered" && <button type="button" onClick={handleManualSave}>已恢复草稿，点击保存</button>}
         </span>
       </div>
       <div className="kb-editor-body">

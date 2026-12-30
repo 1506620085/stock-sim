@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import {
   ChevronDown,
   ChevronRight,
@@ -18,6 +18,7 @@ import {
   reorderTradingRules,
   updateTradingRule,
 } from "./api";
+import { docSaves } from "./docSaves";
 import { NoteEditor } from "./NoteEditor";
 import {
   buildKnowledgeTree,
@@ -30,7 +31,6 @@ import {
 import type { KnowledgeTreeNode, TradingRule } from "./types";
 
 const MAX_DEPTH = 3;
-const SAVE_DEBOUNCE_MS = 600;
 
 export function KnowledgeBasePanel() {
   const [nodes, setNodes] = useState<TradingRule[]>([]);
@@ -41,13 +41,14 @@ export function KnowledgeBasePanel() {
   const [renamingId, setRenamingId] = useState<number | null>(null);
   const [renameDraft, setRenameDraft] = useState("");
   const [menuId, setMenuId] = useState<number | null>(null);
-  const [saveState, setSaveState] = useState<"idle" | "saving" | "saved">("idle");
   const [dragId, setDragId] = useState<number | null>(null);
-  const saveTimer = useRef<number | null>(null);
+  const refreshVersion = useRef(0);
   const menuRef = useRef<HTMLDivElement | null>(null);
 
   const tree = useMemo(() => buildKnowledgeTree(nodes), [nodes]);
   const selected = useMemo(() => nodes.find((item) => item.id === selectedId) ?? null, [nodes, selectedId]);
+
+  const saveState = useSyncExternalStore(docSaves.subscribe, () => docSaves.state(selected));
 
   const filteredVisible = useMemo(() => {
     const keyword = query.trim().toLowerCase();
@@ -70,9 +71,12 @@ export function KnowledgeBasePanel() {
   }, [nodes, tree, expandedIds, query]);
 
   async function refresh(preferSelectId?: number | null) {
+    const version = ++refreshVersion.current;
     setLoading(true);
     try {
-      const next = await loadTradingRules();
+      await docSaves.drain();
+      const next = (await loadTradingRules()).map(docSaves.restore);
+      if (refreshVersion.current !== version) return;
       setNodes(next);
       setExpandedIds((current) => {
         const nextExpand = new Set(current);
@@ -89,12 +93,13 @@ export function KnowledgeBasePanel() {
         setSelectedId(null);
       }
     } finally {
-      setLoading(false);
+      if (refreshVersion.current === version) setLoading(false);
     }
   }
 
   useEffect(() => {
     void refresh();
+    return () => { refreshVersion.current++; };
   }, []);
 
   useEffect(() => {
@@ -108,10 +113,14 @@ export function KnowledgeBasePanel() {
   }, []);
 
   useEffect(() => {
+    if (!selected) return;
+    const flush = () => { void docSaves.flush(selected); };
+    window.addEventListener("pagehide", flush);
     return () => {
-      if (saveTimer.current) window.clearTimeout(saveTimer.current);
+      window.removeEventListener("pagehide", flush);
+      flush();
     };
-  }, []);
+  }, [selected?.id, selected?.createdAt]);
 
   function toggleExpand(id: number) {
     setExpandedIds((current) => {
@@ -178,7 +187,8 @@ export function KnowledgeBasePanel() {
 
     const patch: { title: string; body?: string } = { title };
     if (current.nodeType === "doc") {
-      patch.body = setDocTitleInBody(current.body, title === "无标题笔记" ? "" : title);
+      saveDoc(current, setDocTitleInBody(current.body, title === "无标题笔记" ? "" : title), title, true);
+      return;
     }
 
     const updated = await updateTradingRule(id, patch);
@@ -190,40 +200,28 @@ export function KnowledgeBasePanel() {
     if (!target) return;
     const label = target.nodeType === "folder" ? "目录及其下全部内容" : "笔记";
     if (!window.confirm(`确认删除该${label}？`)) return;
+    await docSaves.drain();
     await deleteTradingRule(id);
+    const deleted = new Set([id]);
+    function forgetChildren(parent: number) {
+      for (const node of nodes) {
+        if (node.parentId === parent && !deleted.has(node.id)) {
+          deleted.add(node.id);
+          forgetChildren(node.id);
+        }
+      }
+    }
+    forgetChildren(id);
+    nodes.filter(node => deleted.has(node.id)).forEach(docSaves.forget);
     showSuccess("已删除");
     setMenuId(null);
     await refresh(selectedId === id ? null : selectedId);
   }
 
-  async function persistDocSave(id: number, body: string, title: string) {
-    const nextTitle = displayTitle(title);
-    setSaveState("saving");
-    setNodes((items) => items.map((item) => (item.id === id ? { ...item, body, title: nextTitle } : item)));
-    try {
-      const updated = await updateTradingRule(id, { body, title: nextTitle });
-      setNodes((items) =>
-        items.map((item) => (item.id === id ? { ...item, title: updated.title, updatedAt: updated.updatedAt } : item)),
-      );
-      setSaveState("saved");
-    } catch {
-      setSaveState("idle");
-    }
-  }
-
-  function scheduleDocSave(id: number, body: string, title: string) {
-    const nextTitle = displayTitle(title);
-    setNodes((items) => items.map((item) => (item.id === id ? { ...item, body, title: nextTitle } : item)));
-    if (saveTimer.current) window.clearTimeout(saveTimer.current);
-    saveTimer.current = window.setTimeout(() => {
-      void persistDocSave(id, body, title);
-    }, SAVE_DEBOUNCE_MS);
-  }
-
-  function manualDocSave(id: number, body: string, title: string) {
-    if (saveTimer.current) window.clearTimeout(saveTimer.current);
-    saveTimer.current = null;
-    void persistDocSave(id, body, title);
+  function saveDoc(doc: TradingRule, body: string, title: string, immediate = false) {
+    const draft = { body, title: displayTitle(title) };
+    setNodes(items => items.map(item => item.id === doc.id ? { ...item, ...draft } : item));
+    docSaves.schedule(doc, draft, immediate);
   }
 
   async function handleDrop(target: KnowledgeTreeNode) {
@@ -474,8 +472,8 @@ export function KnowledgeBasePanel() {
               documentTitle={selected.title}
               key={selected.id}
               noteId={selected.id}
-              onChange={(json, title) => scheduleDocSave(selected.id, json, title)}
-              onManualSave={(json, title) => manualDocSave(selected.id, json, title)}
+              onChange={(json, title) => saveDoc(selected, json, title)}
+              onManualSave={(json, title) => saveDoc(selected, json, title, true)}
               saveState={saveState}
             />
           )}

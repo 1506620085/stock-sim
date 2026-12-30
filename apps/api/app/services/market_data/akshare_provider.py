@@ -117,6 +117,12 @@ def _fetch_etf_daily_frame(akshare: Any, code: str, start: str, end: str, adjust
     except Exception as exc:
         errors.append(f"东财 fund_etf_hist_em：{exc}")
 
+    # Sina's ETF endpoint has no adjustment parameter. Never persist its
+    # raw prices under an adjusted series' identity.
+    if adjust:
+        label = {"qfq": "前复权", "hfq": "后复权"}.get(adjust, adjust)
+        raise MarketDataError(f"ETF {code} 的{label}行情暂不可用，备用源不支持复权。已保留原有数据，请稍后重试。")
+
     for symbol in _sina_symbols_for_code(code):
         try:
             frame = akshare.fund_etf_hist_sina(symbol=symbol)

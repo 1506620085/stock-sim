@@ -1,6 +1,6 @@
 import { createId } from "../../utils/id";
 import { hasLegacyBalance, useAccount } from "./account";
-import { calculateReviewMetrics, sessionTrades } from "./reviewMetrics";
+import { calculateReviewMetrics, reviewsThrough, sessionTrades } from "./reviewMetrics";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { ChevronDown, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, LocateFixed, CloudCog, FileDown, FileUp } from "lucide-react";
@@ -443,15 +443,14 @@ export function ReplayPage() {
     }
     setExcelBusy(true);
     try {
-      const sessionTrades = trades.filter((trade) => trade.sessionId === replaySession.id);
       const blob = await buildReplayExcelBlob({
         instrument: activeInstrument,
         sessionId: replaySession.id,
-        trades: sessionTrades,
-        reviews: tradeReviews,
+        trades: visibleTrades,
+        reviews: visibleReviews,
       });
       downloadBlob(blob, buildReplayExcelFilename(activeInstrument.code));
-      showSuccess(`已导出 ${sessionTrades.length} 条买卖、${tradeReviews.length} 条复盘记录`);
+      showSuccess(`已导出 ${visibleTrades.length} 条买卖、${visibleReviews.length} 条复盘记录`);
     } catch (error) {
       showError(error instanceof Error ? error.message : "导出 Excel 失败");
     } finally {
@@ -562,11 +561,15 @@ export function ReplayPage() {
   const visibleReviews = useMemo(() => {
     if (!recordsReady) return [];
     if (!hideFuture) return tradeReviews;
-    return tradeReviews.filter(review => {
-      const end = review.metricsSnapshot.endDate;
-      return typeof end === "string" && selectedBar && end <= selectedBar.date;
-    });
-  }, [tradeReviews, hideFuture, selectedBar, recordsReady]);
+    return reviewsThrough(tradeReviews, replayTrades, selectedBar?.date);
+  }, [tradeReviews, replayTrades, hideFuture, selectedBar, recordsReady]);
+  const [datePending, setDatePending] = useState(false);
+  const [dateFailed, setDateFailed] = useState(false);
+  const [submittingTrade, setSubmittingTrade] = useState(false);
+  const dateRevision = useRef(0);
+  const tradeDisabled = !recordsReady || !account || excelBusy || deletingSessionBusy || submittingTrade ||
+    loadingBars || syncingBars || loadingSession || datePending || dateFailed || !selectedBar ||
+    replaySession?.currentDate !== selectedBar?.date;
   const activeDataSource = activeInstrument?.source ?? (activeInstrument?.id ? "database" : "-");
   const configuredDataSource = preferences.dataSource === "akshare" ? "AKShare" : "Tushare Pro";
 
@@ -606,6 +609,9 @@ export function ReplayPage() {
 
   function applyReplaySession(session: ReplaySession, sourceBars: KLineBar[]) {
     const index = findBarIndexByDate(sourceBars, session.currentDate);
+    dateRevision.current++;
+    setDatePending(false);
+    setDateFailed(false);
     setReplaySession(session);
     setHideFuture(session.hideFuture);
     setIndicators({ ...defaultIndicators, ...session.indicatorConfig });
@@ -613,15 +619,27 @@ export function ReplayPage() {
     setJumpDate(sourceBars[index]?.date ?? session.currentDate);
   }
 
-  const syncQueue = useRef(Promise.resolve());
   function syncReplaySession(sessionId: number, payload: Parameters<typeof updateReplaySession>[1]) {
-    syncQueue.current = syncQueue.current
-      .then(() => updateReplaySession(sessionId, payload))
-      .then((updated) => {
+    const revision = payload.currentDate ? ++dateRevision.current : undefined;
+    if (revision !== undefined) {
+      setDatePending(true);
+      setDateFailed(false);
+    }
+    void updateReplaySession(sessionId, payload)
+      .then(updated => {
         setReplaySession(current => current?.id === updated.id ? updated : current);
-        setReplaySessions((current) => current.map((item) => (item.id === updated.id ? updated : item)));
+        setReplaySessions(current => current.map(item => item.id === updated.id ? updated : item));
       })
-      .catch(() => showError("复盘状态同步失败"));
+      .catch(() => {
+        if (revision === undefined) showError("复盘状态同步失败");
+        else if (revision === dateRevision.current) {
+          setDateFailed(true);
+          showError("复盘日期未同步，已暂停下单，请重试");
+        }
+      })
+      .finally(() => {
+        if (revision === dateRevision.current) setDatePending(false);
+      });
   }
 
   function updateIndicator<K extends keyof IndicatorSettings>(key: K, value: IndicatorSettings[K]) {
@@ -833,7 +851,7 @@ export function ReplayPage() {
       return;
     }
 
-    if (!recordsReady || !account || excelBusy || deletingSessionBusy || replaySession.currentDate !== selectedBar.date) {
+    if (tradeDisabled) {
       showInfo("请等待账户和复盘日期同步完成后再交易。");
       return;
     }
@@ -856,6 +874,7 @@ export function ReplayPage() {
       setQuantity(normalizedQuantity);
     }
 
+    setSubmittingTrade(true);
     try {
       const createdTrade = await createSessionTrade(replaySession.id, activeCode, {
         expectedDate: selectedBar.date,
@@ -876,8 +895,10 @@ export function ReplayPage() {
       ]);
       setNote("");
       showSuccess(tradeSide === "buy" ? "买入记录已保存" : "卖出记录已保存");
-    } catch {
-      // apiFetch 已弹出错误提示
+    } catch (error) {
+      if (error instanceof Error && error.message.includes("复盘日期已变化")) setDateFailed(true);
+    } finally {
+      setSubmittingTrade(false);
     }
   }
 
@@ -909,7 +930,7 @@ export function ReplayPage() {
                 {` · 复权：${adjustLabel(activeAdjustType)}`}
                 {loadingBars ? " · 加载中" : ""}
                 {syncingBars ? " · 同步中" : ""}
-                {loadingSession ? " · 复盘状态同步中" : ""}）
+                {loadingSession || datePending ? " · 复盘状态同步中" : ""}）
               </p>
               <div className="chart-toolbar-title-row">
                 <h2>
@@ -918,7 +939,7 @@ export function ReplayPage() {
                 <ReplaySessionSwitcher
                   activeSessionId={replaySession?.id ?? null}
                   creating={creatingSession}
-                  disabled={loadingSession || !activeInstrument || deletingSessionBusy}
+                  disabled={loadingSession || !activeInstrument || deletingSessionBusy || datePending || submittingTrade}
                   onCreate={() => void handleCreateReplaySession()}
                   onDelete={openDeleteSession}
                   onRename={openRenameSession}
@@ -928,7 +949,7 @@ export function ReplayPage() {
               </div>
             </div>
             <div className="day-controls">
-              <TooltipWrap placement="bottom" tip="导出当前会话的买卖记录与复盘记录为 Excel">
+              <TooltipWrap placement="bottom" tip={hideFuture ? "仅导出截至复盘日的记录，完整备份请先关闭隐藏未来" : "导出当前会话全部买卖和复盘记录"}>
                 <button
                   aria-label="导出 Excel"
                   className="text-button"
@@ -1087,9 +1108,14 @@ export function ReplayPage() {
         {account && !account.initialized && hasLegacyBalance(preferences) && (
           <p className="settings-hint">发现旧账户金额，当前按数据库余额展示。请在系统设置中核对并导入。</p>
         )}
+        {dateFailed && (
+          <button className="secondary-button" type="button" onClick={() => commitReplayDate(normalizedIndex)}>
+            重新同步复盘日期
+          </button>
+        )}
         <TradePanel
           key={replaySession?.id}
-          disabled={!account || !recordsReady || excelBusy || deletingSessionBusy || replaySession?.currentDate !== selectedBar?.date}
+          disabled={tradeDisabled}
           availableCash={availableCash}
           feeTemplates={availableFeeTemplates}
           maxTradeQuantity={maxTradeQuantity}
@@ -1584,6 +1610,12 @@ function TradeReviewPanel({
   useEffect(() => {
     setTagHistory(hydrateReviewTagHistoryFromReviews(reviews));
   }, [reviews]);
+
+  useEffect(() => {
+    const available = new Set(selectableTrades.map(trade => String(trade.id)));
+    if (startTradeId && !available.has(startTradeId)) setStartTradeId("");
+    if (endTradeId && !available.has(endTradeId)) setEndTradeId("");
+  }, [selectableTrades, startTradeId, endTradeId]);
 
   const metrics = useMemo(
     () =>

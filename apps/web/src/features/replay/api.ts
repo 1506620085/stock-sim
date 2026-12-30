@@ -117,7 +117,11 @@ export async function loadInstrumentKlines(instrumentId: number, options: { star
   }));
 }
 
+// Keep writes ordered even when the replay page unmounts and is immediately reopened.
+const sessionWrites = new Map<number, Promise<void>>();
+
 export async function loadReplaySessions(instrumentId: number): Promise<ReplaySession[]> {
+  await Promise.all(sessionWrites.values());
   const items = await apiJson<ReplaySessionItem[]>(`${API_BASE}/api/replay-sessions?instrument_id=${instrumentId}`);
   return items.map(toReplaySession);
 }
@@ -168,12 +172,20 @@ export async function updateReplaySession(
   if (payload.indicatorConfig !== undefined) body.indicator_config = payload.indicatorConfig;
   if (payload.feeTemplateId !== undefined) body.fee_template_id = payload.feeTemplateId;
 
-  const item = await apiJson<ReplaySessionItem>(`${API_BASE}/api/replay-sessions/${sessionId}`, {
-    method: "PATCH",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
-  }, { silent: true });
-  return toReplaySession(item);
+  const request = (sessionWrites.get(sessionId) ?? Promise.resolve()).then(() =>
+    apiJson<ReplaySessionItem>(`${API_BASE}/api/replay-sessions/${sessionId}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    }, { silent: true }),
+  );
+  const done = request.then(() => undefined, () => undefined);
+  sessionWrites.set(sessionId, done);
+  try {
+    return toReplaySession(await request);
+  } finally {
+    if (sessionWrites.get(sessionId) === done) sessionWrites.delete(sessionId);
+  }
 }
 
 export async function loadAllTrades(): Promise<TradeRecord[]> {

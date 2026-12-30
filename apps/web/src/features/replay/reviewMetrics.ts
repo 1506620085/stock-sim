@@ -1,7 +1,19 @@
-import type { KLineBar, TradeRecord } from "./types";
+import type { KLineBar, TradeRecord, TradeReview } from "./types";
 
 export function sessionTrades(trades: TradeRecord[], sessionId?: number) {
   return sessionId == null ? [] : trades.filter((trade) => trade.sessionId === sessionId);
+}
+
+export function reviewsThrough(reviews: TradeReview[], trades: TradeRecord[], date?: string) {
+  if (!date) return [];
+  const ids = new Set(trades.filter(t => t.date <= date).map(t => Number(t.id)));
+  return reviews.filter(review => {
+    if (review.startTradeId != null && !ids.has(review.startTradeId)) return false;
+    if (review.endTradeId != null && !ids.has(review.endTradeId)) return false;
+    const { startDate, endDate } = review.metricsSnapshot;
+    if (typeof startDate === "string" && startDate > date) return false;
+    return typeof endDate === "string" && endDate ? endDate <= date : review.endTradeId != null;
+  });
 }
 
 /** Carry FIFO book cost into the range and value remaining shares on the last visible day. */
