@@ -155,7 +155,10 @@ def sync_instrument_klines(
     end: date | None = Query(default=None),
     adjust: str = Query(default="qfq", pattern="^(none|qfq|hfq)$"),
     session: Session = Depends(get_session),
+    incremental: bool = False,
 ) -> KlineSyncResult:
+    if start and end and start > end:
+        raise HTTPException(status_code=422, detail="同步开始日期不能晚于结束日期")
     instrument = session.get(Instrument, instrument_id)
     if not instrument:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Instrument not found")
@@ -167,6 +170,7 @@ def sync_instrument_klines(
             start_date=start,
             end_date=end,
             adjust_type=adjust,
+            incremental=incremental,
         )
     except MarketDataError as exc:
         raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc

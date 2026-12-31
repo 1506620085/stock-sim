@@ -55,6 +55,10 @@ def update_replay_session(session_id: int, payload: ReplaySessionUpdate, session
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Replay session not found")
 
     values = payload.model_dump(exclude_unset=True)
+    if any(values[key] is None for key in ("archived", "group_name") if key in values):
+        raise HTTPException(400, "归档状态或分组不能为空值")
+    if "group_name" in values:
+        values["group_name"] = values["group_name"].strip()
     if "fee_template_id" in values and values["fee_template_id"] is not None:
         instrument = session.get(Instrument, replay_session.instrument_id)
         asset_type = instrument.asset_type if instrument else "stock"

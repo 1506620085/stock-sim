@@ -26,6 +26,7 @@ import {
   emptyDocContent,
   findNodeDepth,
   flattenVisibleTree,
+  noteSearchText,
   setDocTitleInBody,
 } from "./treeUtils";
 import type { KnowledgeTreeNode, TradingRule } from "./types";
@@ -51,18 +52,20 @@ export function KnowledgeBasePanel() {
   const saveState = useSyncExternalStore(docSaves.subscribe, () => docSaves.state(selected));
 
   const filteredVisible = useMemo(() => {
-    const keyword = query.trim().toLowerCase();
+    const keyword = query.normalize("NFKC").trim().toLowerCase();
     if (!keyword) {
       return flattenVisibleTree(tree, expandedIds);
     }
-    const matched = nodes.filter((item) => item.title.toLowerCase().includes(keyword));
+    const words = keyword.split(/\s+/);
+    const matched = nodes.filter((item) => words.every((word) => noteSearchText(item).includes(word)));
+    const parents = new Map(nodes.map((node) => [node.id, node.parentId]));
     const keep = new Set<number>();
     matched.forEach((item) => {
       keep.add(item.id);
       let parentId = item.parentId;
-      while (parentId != null) {
+      while (parentId != null && !keep.has(parentId)) {
         keep.add(parentId);
-        parentId = nodes.find((node) => node.id === parentId)?.parentId ?? null;
+        parentId = parents.get(parentId) ?? null;
       }
     });
     const filteredTree = buildKnowledgeTree(nodes.filter((item) => keep.has(item.id)));
@@ -306,7 +309,7 @@ export function KnowledgeBasePanel() {
               <input
                 aria-label="搜索笔记"
                 onChange={(event) => setQuery(event.target.value)}
-                placeholder="搜索"
+                placeholder="标题、正文或标签"
                 value={query}
               />
             </label>
@@ -332,11 +335,11 @@ export function KnowledgeBasePanel() {
 
           <div className="kb-tree">
             {loading ? <p className="kb-empty">加载中…</p> : null}
-            {!loading && !filteredVisible.length ? <p className="kb-empty">暂无笔记，点击上方新建。</p> : null}
+            {!loading && !filteredVisible.length ? <p className="kb-empty">{query.trim() ? "没有匹配的笔记，请调整关键词。" : "暂无笔记，点击上方新建。"}</p> : null}
 
             {filteredVisible.map((node) => {
               const isSelected = selectedId === node.id;
-              const isExpanded = expandedIds.has(node.id);
+              const isExpanded = Boolean(query.trim()) || expandedIds.has(node.id);
               return (
                 <div
                   className={`kb-tree-row${isSelected ? " active" : ""}${dragId === node.id ? " dragging" : ""}`}

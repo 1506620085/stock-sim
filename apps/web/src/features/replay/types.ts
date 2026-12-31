@@ -65,6 +65,8 @@ export type TradeRecord = {
 
 export type ReplaySession = {
   id: number;
+  archived: boolean;
+  groupName: string;
   instrumentId: number;
   name: string;
   startDate: string;

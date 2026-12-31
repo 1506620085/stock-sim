@@ -1,0 +1,46 @@
+.ledger-tabs, .ledger-tools, .ledger-pager {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.ledger-tabs { flex: none; gap: 4px; }
+.ledger-tabs button, .ledger-tools > button, .ledger-pager button, .ledger-tools select {
+  padding: 7px 12px;
+  width: auto;
+  background: white;
+  color: var(--ink);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  font-size: 13px;
+  cursor: pointer;
+}
+.ledger-tabs button[aria-pressed="true"], .ledger-tabs button:hover, .ledger-tools > button:hover, .ledger-pager button:hover {
+  background: var(--accent-soft);
+  border-color: var(--accent-line);
+  color: var(--accent);
+}
+.ledger-page { overflow: auto; min-height: 0; font-size: 13px; font-variant-numeric: tabular-nums; }
+.ledger-page .panel + .panel { margin-top: 8px; }
+.ledger-page .ledger-tools { justify-content: space-between; }
+.ledger-page .ledger-tools h2 { margin: 0; font-size: 16px; }
+.ledger-tools .app-select { flex: 1; min-width: 0; max-width: 640px; }
+.ledger-page p, .ledger-tools > span, .ledger-values dt { color: var(--muted); line-height: 1.7; }
+.ledger-values { display: grid; grid-template-columns: repeat(auto-fit,minmax(155px,1fr)); gap: 12px; margin: 18px 0; }
+.ledger-values dd { margin: 3px 0 0; font-weight: 600; font-size: 17px; }
+.ledger-balanced, .ledger-warning { padding: 11px; border-radius: 6px; background: #eef8f3; color: #176546; line-height: 1.65; }
+.ledger-warning { background: #fff4df; color: #84480b; }
+.ledger-chart { height: 285px; width: 100%; }
+.ledger-scroll { overflow: auto; margin-top: 14px; }
+.ledger-scroll table { width: 100%; white-space: nowrap; border-collapse: collapse; }
+.ledger-scroll th, .ledger-scroll td { padding: 11px 9px; border-bottom: 1px solid var(--line); text-align: right; }
+.ledger-scroll :is(th,td):first-child { text-align: left; }
+.ledger-scroll th { background: #f4f7f6; color: var(--muted); font-weight: 500; }
+.ledger-scroll tr:hover { background: var(--accent-soft); }
+.ledger-pager { margin-top: 14px; justify-content: flex-end; }
+.ledger-pager button:disabled { opacity: .45; cursor: default; }
+@media (max-width: 560px) {
+  .ledger-tabs button { padding: 7px 9px; }
+  .ledger-values { grid-template-columns: 1fr 1fr; }
+  .ledger-values dd { font-size: 14px; overflow-wrap: anywhere; }
+}

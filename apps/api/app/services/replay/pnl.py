@@ -19,6 +19,9 @@ class ClosedTradePnl:
     trade_date: date
     pnl: Decimal
     cost: Decimal
+    trade_id: int | None = None
+    matched: Decimal = Decimal("0")
+    share_days: Decimal = Decimal("0")
 
     @property
     def return_rate(self) -> Decimal:
@@ -77,6 +80,7 @@ def calculate_closed_trade_pnls(trades: list[Trade]) -> list[Decimal]:
 def calculate_closed_trade_details(trades: list[Trade]) -> list[ClosedTradePnl]:
     """按 FIFO 返回每笔卖出的已实现盈亏与对应成本。"""
     lots: list[dict[str, Decimal]] = []
+    opened: list[date] = []
     closed: list[ClosedTradePnl] = []
 
     for trade in sorted(trades, key=lambda item: (item.trade_date, item.id or 0, item.created_at)):
@@ -87,14 +91,16 @@ def calculate_closed_trade_details(trades: list[Trade]) -> list[ClosedTradePnl]:
         if trade.side == "buy":
             unit_cost = (price * quantity + fee) / quantity
             lots.append({"quantity": quantity, "unit_cost": unit_cost})
+            opened.append(trade.trade_date)
             continue
 
         remaining = quantity
         sell_proceeds = price * quantity - fee
         consumed_cost = Decimal("0")
         matched_total = Decimal("0")
+        share_days = Decimal("0")
 
-        for lot in lots:
+        for lot, opened_on in zip(lots, opened):
             if remaining <= 0:
                 break
             if lot["quantity"] <= 0:
@@ -104,6 +110,7 @@ def calculate_closed_trade_details(trades: list[Trade]) -> list[ClosedTradePnl]:
             lot["quantity"] -= matched
             remaining -= matched
             matched_total += matched
+            share_days += matched * (trade.trade_date - opened_on).days
 
         # 无对应买入可匹配时不计入平仓样本
         if matched_total <= 0:
@@ -113,6 +120,9 @@ def calculate_closed_trade_details(trades: list[Trade]) -> list[ClosedTradePnl]:
                 trade_date=trade.trade_date,
                 pnl=sell_proceeds - remaining * price - consumed_cost,
                 cost=consumed_cost,
+                trade_id=trade.id,
+                matched=matched_total,
+                share_days=share_days,
             )
         )
 
@@ -137,6 +147,8 @@ def calculate_mtm_equity_curve(
     sessions_by_id: Mapping[int, ReplaySession],
     bars_by_key: BarsByInstrumentAdjust,
     mark_basis: str = "low",
+    *,
+    dates: list[date] | None = None,
 ) -> list[float]:
     """
     持仓期盯市权益偏移曲线（现金从 0 起步）。
@@ -223,5 +235,7 @@ def calculate_mtm_equity_curve(
             market_value += open_qty * mark
 
         curve.append(float(cash + market_value))
+        if dates is not None:
+            dates.append(day)
 
     return curve

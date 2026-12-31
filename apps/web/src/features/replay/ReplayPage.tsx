@@ -1,4 +1,5 @@
 import { createId } from "../../utils/id";
+import { undoLastTrade } from "./api";
 import { hasLegacyBalance, useAccount } from "./account";
 import { calculateReviewMetrics, reviewsThrough, sessionTrades } from "./reviewMetrics";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent, type ReactNode } from "react";
@@ -91,6 +92,8 @@ export function ReplayPage() {
   const [selectedFeeTemplateId, setSelectedFeeTemplateId] = useState<number | null>(null);
   const [note, setNote] = useState("");
   const [trades, setTrades] = useState<TradeRecord[]>([]);
+  const [lastOrder, setLastOrder] = useState<TradeRecord | null>(null);
+  const [undoOpen, setUndoOpen] = useState(false);
   const [reviewsBySession, setTradeReviews] = useState<TradeReview[]>([]);
   const [excelBusy, setExcelBusy] = useState(false);
   const [pendingImport, setPendingImport] = useState<(ReplayExcelPayload & { sessionId: number }) | null>(null);
@@ -253,7 +256,7 @@ export function ReplayPage() {
 
         const rememberedId = getActiveReplaySessionId(instrumentId);
         const remembered = rememberedId ? sessions.find((item) => item.id === rememberedId) : undefined;
-        const existingSession = remembered ?? sessions[0];
+        const existingSession = remembered ?? sessions.find(s => !s.archived) ?? sessions[0];
         if (existingSession) {
           applyReplaySession(existingSession, bars);
           setActiveReplaySessionId(instrumentId, existingSession.id);
@@ -303,6 +306,39 @@ export function ReplayPage() {
       indicatorConfig: indicators,
       feeTemplateId: defaultTemplate?.id ?? null,
     });
+  }
+
+  async function organizeSession(target: ReplaySession, groupName: string, archived: boolean) {
+    try {
+      const updated = await updateReplaySession(target.id, { groupName, archived });
+      setReplaySessions(items => items.map(s => s.id === updated.id ? updated : s));
+      setReplaySession(current => current?.id === updated.id ? updated : current);
+      showSuccess("会话分类已保存");
+      return true;
+    } catch {
+      showError("会话分类保存失败");
+      return false;
+    }
+  }
+
+  async function copySession(target: ReplaySession) {
+    if (target.instrumentId !== activeInstrument?.id || target.adjustType !== activeAdjustType) {
+      showInfo("请先切换至原会话对应的标的和复权方式");
+      return false;
+    }
+    setCreatingSession(true);
+    try {
+      const copy = await createReplaySession({ ...target, name: target.name.slice(0, 120) + " · 副本" });
+      setReplaySessions(items => [copy, ...items]);
+      applyReplaySession(copy, bars);
+      setActiveReplaySessionId(copy.instrumentId, copy.id);
+      showSuccess("已复制配置，新会话没有成交记录");
+      return true;
+    } catch {
+      return false;
+    } finally {
+      setCreatingSession(false);
+    }
   }
 
   async function handleCreateReplaySession() {
@@ -505,6 +541,7 @@ export function ReplayPage() {
         reviews: pendingImport.reviews,
       });
       await refreshSessionRecords();
+      setLastOrder(null);
       setPendingImport(null);
       showSuccess(`已导入 ${result.importedTrades} 条买卖、${result.importedReviews} 条复盘记录`);
     } catch {
@@ -615,6 +652,8 @@ export function ReplayPage() {
   }, [activeAssetType, feeTemplates, replaySession?.feeTemplateId, replaySession?.id]);
 
   function applyReplaySession(session: ReplaySession, sourceBars: KLineBar[]) {
+    setLastOrder(null);
+    setUndoOpen(false);
     const index = findBarIndexByDate(sourceBars, session.currentDate);
     dateRevision.current++;
     setDatePending(false);
@@ -827,19 +866,32 @@ export function ReplayPage() {
     setRecenterToken((token) => token + 1);
   }
 
+  const syncGeneration = useRef(0);
+  useLayoutEffect(() => {
+    setSyncingBars(false);
+    return () => { syncGeneration.current += 1; };
+  }, [activeInstrument?.id, activeAdjustType]);
+
   async function syncCurrentInstrument() {
     if (!activeInstrument?.id) {
       showInfo("请先从自选页选择标的，再同步 K 线。");
       return;
     }
 
+    const generation = ++syncGeneration.current;
     setSyncingBars(true);
     try {
-      const result = await syncInstrumentKlines(activeInstrument.id, { adjust: activeAdjustType });
+      const result = await syncInstrumentKlines(activeInstrument.id, { adjust: activeAdjustType, incremental: true });
+      if (generation !== syncGeneration.current) return;
+      if (!result.rows_written) {
+        showInfo("本次未获取到可写入的行情，已保留原数据。");
+        return;
+      }
       const refreshed = await loadInstrumentKlines(activeInstrument.id, { adjust: activeAdjustType });
+      if (generation !== syncGeneration.current) return;
       setBars(refreshed);
       if (refreshed.length) {
-        showSuccess(`已同步 ${result.rows_fetched} 条，最新交易日 ${result.latest_trade_date ?? "-"}`);
+        showSuccess(`写入 ${result.rows_written} 条（含历史更新），最新交易日 ${result.latest_trade_date ?? "-"}`);
       } else {
         showInfo("同步完成，但未获取到 K 线数据，请检查 AKShare 或稍后重试");
       }
@@ -848,7 +900,7 @@ export function ReplayPage() {
         showError(error instanceof Error ? error.message : "K 线同步失败");
       }
     } finally {
-      setSyncingBars(false);
+      if (generation === syncGeneration.current) setSyncingBars(false);
     }
   }
 
@@ -898,6 +950,7 @@ export function ReplayPage() {
         ...order, requestId: pendingOrder.current.id,
       });
       pendingOrder.current = null;
+      setLastOrder(createdTrade);
       setTrades(items => items.some(item => item.id === createdTrade.id) ? items : [
         ...items,
         { ...createdTrade, index: findBarIndexByDate(bars, createdTrade.date) },
@@ -911,10 +964,33 @@ export function ReplayPage() {
     }
   }
 
+  const canUndo = lastOrder != null && lastOrder.sessionId === replaySession?.id &&
+    lastOrder.date === selectedBar?.date && !tradeDisabled;
+
+  async function confirmUndo() {
+    if (!canUndo || !lastOrder || !replaySession) return;
+    setSubmittingTrade(true);
+    setUndoOpen(false);
+    try {
+      await undoLastTrade(replaySession.id, lastOrder);
+      setTrades(items => items.filter(t => t.id !== lastOrder.id));
+      setLastOrder(null);
+      showSuccess("已撤销上一笔交易，资金和持仓已更新");
+    } catch {
+      // apiFetch shows the server's conflict or connection message.
+    } finally {
+      setSubmittingTrade(false);
+    }
+  }
+
   return (
     <section className="replay-page">
       <aside className="replay-sidebar">
-        <TradeHistory key={`history-${replaySession?.id}`} trades={visibleTrades} />
+        <TradeHistory key={`history-${replaySession?.id}`} trades={visibleTrades}
+          onUndo={canUndo ? () => setUndoOpen(true) : undefined} />
+        <AppConfirmDialog open={undoOpen && canUndo} danger title="撤销上一笔交易"
+          message={lastOrder && `将删除 ${lastOrder.date} 的${lastOrder.side === "buy" ? "买入" : "卖出"}记录（${lastOrder.quantity} 股，单价 ${lastOrder.price}），同时移除该笔手续费与笔记。此操作不可恢复。`}
+          onCancel={() => setUndoOpen(false)} onConfirm={() => void confirmUndo()} confirmLabel="确认撤销" />
         <TradeReviewPanel
           key={`review-${replaySession?.id}`}
           bars={visibleDailyBars}
@@ -948,7 +1024,9 @@ export function ReplayPage() {
                 <ReplaySessionSwitcher
                   activeSessionId={replaySession?.id ?? null}
                   creating={creatingSession}
-                  disabled={loadingSession || !activeInstrument || deletingSessionBusy || datePending || submittingTrade}
+                  disabled={loadingSession || !activeInstrument || deletingSessionBusy || datePending || submittingTrade || creatingSession || excelBusy}
+                  onOrganize={organizeSession}
+                  onCopy={copySession}
                   onCreate={() => void handleCreateReplaySession()}
                   onDelete={openDeleteSession}
                   onRename={openRenameSession}
@@ -988,7 +1066,7 @@ export function ReplayPage() {
                 type="file"
               />
               <span aria-hidden="true" className="day-controls-divider" />
-              <TooltipWrap placement="bottom" tip="从 AKShare 同步 K 线到数据库">
+              <TooltipWrap placement="bottom" tip="增量同步并更新最近 10 个交易日，历史价格变化时自动全量同步">
                 <button className="text-button" disabled={syncingBars || loadingBars} onClick={() => void syncCurrentInstrument()} type="button" aria-label="同步 K 线">
                   <CloudCog size={18} className={syncingBars ? "spinning" : undefined} />
                 </button>
@@ -1446,7 +1524,7 @@ function PnlPanel({
   );
 }
 
-function TradeHistory({ trades }: { trades: TradeRecord[] }) {
+function TradeHistory({ trades, onUndo }: { trades: TradeRecord[]; onUndo?: () => void }) {
   const [activeTradeId, setActiveTradeId] = useState<TradeRecord["id"] | null>(null);
   const historyRef = useRef<HTMLDivElement | null>(null);
   const bubbleRef = useRef<HTMLDivElement | null>(null);
@@ -1547,6 +1625,7 @@ function TradeHistory({ trades }: { trades: TradeRecord[] }) {
     <section className="panel trade-history-panel">
       <div className="section-header">
         <h2>交易记录</h2>
+        {onUndo && <button className="session-undo" type="button" onClick={onUndo}>撤销上一笔</button>}
         <span>{trades.length}</span>
       </div>
       <div className="trade-history" ref={historyRef}>

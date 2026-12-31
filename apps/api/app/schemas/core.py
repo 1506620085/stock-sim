@@ -77,6 +77,7 @@ class WatchlistItemRead(WatchlistItemCreate):
 
 class ReplaySessionCreate(SQLModel):
     instrument_id: int
+    group_name: str = Field(default="", max_length=40)
     name: str
     start_date: date
     current_date: date
@@ -87,6 +88,8 @@ class ReplaySessionCreate(SQLModel):
 
 
 class ReplaySessionUpdate(SQLModel):
+    archived: bool | None = None
+    group_name: str | None = Field(default=None, max_length=40)
     name: str | None = None
     current_date: date | None = None
     hide_future: bool | None = None
@@ -96,6 +99,7 @@ class ReplaySessionUpdate(SQLModel):
 
 
 class ReplaySessionRead(ReplaySessionCreate):
+    archived: bool
     id: int
     created_at: datetime
     updated_at: datetime

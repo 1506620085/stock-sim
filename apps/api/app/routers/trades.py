@@ -379,7 +379,8 @@ def clear_session_trades(
     account.initialized = True
     session.add(Settlement(
         operation_id=operation_id, session_id=session_id, amount=net_cash_delta,
-        result={"request": payload.model_dump(mode="json"), "response": result.model_dump(mode="json")},
+        result={"request": payload.model_dump(mode="json"), "response": result.model_dump(mode="json"),
+                "symbol": instrument.symbol, "name": replay_session.name},
     ))
     if payload.delete_session:
         session.flush()
@@ -578,6 +579,24 @@ def update_trade(trade_id: int, payload: TradeUpdate, session: Session = Depends
     session.commit()
     session.refresh(trade)
     return trade
+
+
+@router.delete("/api/replay-sessions/{session_id}/last-trade/{trade_id}", status_code=204)
+def undo_last_trade(session_id: int, trade_id: int, expected_date: date, session: Session = Depends(get_session)) -> None:
+    account = account_row(session, read_only=True)
+    replay = ensure_replay_session(session_id, session, lock=True)
+    latest = session.exec(select(Trade).where(Trade.session_id == session_id).order_by(Trade.id.desc())).first()
+    if (not latest or latest.id != trade_id or not latest.request_id or
+            latest.trade_date != expected_date or replay.current_date != expected_date):
+        raise HTTPException(409, "当前交易或复盘日已变化，请刷新后重试")
+    for review in session.exec(select(TradeReview).where(TradeReview.session_id == session_id)):
+        end = review.metrics_snapshot.get("endDate")
+        if (trade_id in (review.start_trade_id, review.end_trade_id) or
+                not isinstance(end, str) or end >= expected_date.isoformat()):
+            raise HTTPException(409, "已有复盘可能引用本次成交，无法直接撤销")
+    session.delete(latest)
+    validate_timeline(session_id, session, account)
+    session.commit()
 
 
 @router.delete("/api/trades/{trade_id}", status_code=status.HTTP_204_NO_CONTENT)

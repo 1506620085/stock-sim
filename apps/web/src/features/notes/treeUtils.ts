@@ -72,6 +72,18 @@ function collectText(node: JsonNode | undefined): string {
   return node.content.map(collectText).join("");
 }
 
+const searchCache = new WeakMap<TradingRule, string>();
+
+export function noteSearchText(item: TradingRule): string {
+  const cached = searchCache.get(item);
+  if (cached !== undefined) return cached;
+  const doc = parseEditorContent(item.body, item.title) as JsonNode;
+  const text = [item.title, ...item.tags, ...(doc.content ?? []).map(collectText)]
+    .join(" ").normalize("NFKC").toLowerCase();
+  searchCache.set(item, text);
+  return text;
+}
+
 export function extractTitleFromDoc(doc: Record<string, unknown>): string {
   const content = doc.content;
   if (!Array.isArray(content) || !content.length) return "";

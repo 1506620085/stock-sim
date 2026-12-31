@@ -1,0 +1,42 @@
+.replay-session-switcher .replay-session-switcher-menu {
+  width: min(370px, calc(100vw - 110px));
+  max-width: none;
+}
+.replay-session-switcher .replay-session-switcher-item {
+  grid-template-columns: minmax(0, 1fr) repeat(3, 30px);
+}
+.session-find {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px 0;
+}
+.session-find input {
+  min-width: 0;
+  padding: 7px;
+  font-size: 13px;
+}
+.session-find button, .session-undo {
+  border: 1px solid var(--accent-line);
+  border-radius: 6px;
+  color: var(--accent);
+  background: var(--accent-soft);
+  font-size: 12px;
+  padding: 6px 8px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.session-undo { margin-left: auto; }
+.session-organize {
+  display: grid;
+  gap: 14px;
+  padding: 18px;
+  color: var(--ink);
+  font-size: 14px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.session-organize input[list] { margin-top: 6px; }
+.session-organize .primary-button { margin: 0; }
+.session-organize small { color: var(--muted); }
+.session-organize button { justify-content: center; }

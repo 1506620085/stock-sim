@@ -26,6 +26,8 @@ type KlineDailyItem = {
 
 type ReplaySessionItem = {
   id: number;
+  archived: boolean;
+  group_name: string;
   instrument_id: number;
   name: string;
   start_date: string;
@@ -86,12 +88,13 @@ export async function createInstrument(instrument: Instrument): Promise<Instrume
   return toInstrument(item);
 }
 
-export async function syncInstrumentKlines(instrumentId: number, options: { start?: string; end?: string; adjust?: string } = {}): Promise<{ rows_fetched: number; rows_written: number; latest_trade_date: string | null; synced_at: string }> {
+export async function syncInstrumentKlines(instrumentId: number, options: { start?: string; end?: string; adjust?: string; incremental?: boolean } = {}): Promise<{ rows_fetched: number; rows_written: number; latest_trade_date: string | null; synced_at: string }> {
   return apiJson(
     buildApiUrl(`/api/instruments/${instrumentId}/sync`, {
       start: options.start,
       end: options.end,
       adjust: options.adjust,
+      incremental: options.incremental ? "true" : undefined,
     }),
     { method: "POST" },
   );
@@ -120,14 +123,15 @@ export async function loadInstrumentKlines(instrumentId: number, options: { star
 // Keep writes ordered even when the replay page unmounts and is immediately reopened.
 const sessionWrites = new Map<number, Promise<void>>();
 
-export async function loadReplaySessions(instrumentId: number): Promise<ReplaySession[]> {
+export async function loadReplaySessions(instrumentId?: number): Promise<ReplaySession[]> {
   await Promise.all(sessionWrites.values());
-  const items = await apiJson<ReplaySessionItem[]>(`${API_BASE}/api/replay-sessions?instrument_id=${instrumentId}`);
+  const items = await apiJson<ReplaySessionItem[]>(buildApiUrl("/api/replay-sessions", { instrument_id: instrumentId?.toString() }));
   return items.map(toReplaySession);
 }
 
 export async function createReplaySession(payload: {
   instrumentId: number;
+  groupName?: string;
   name: string;
   startDate: string;
   currentDate: string;
@@ -141,6 +145,7 @@ export async function createReplaySession(payload: {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
       instrument_id: payload.instrumentId,
+      group_name: payload.groupName ?? "",
       name: payload.name,
       start_date: payload.startDate,
       current_date: payload.currentDate,
@@ -156,6 +161,8 @@ export async function createReplaySession(payload: {
 export async function updateReplaySession(
   sessionId: number,
   payload: Partial<{
+    archived: boolean;
+    groupName: string;
     name: string;
     currentDate: string;
     hideFuture: boolean;
@@ -166,6 +173,8 @@ export async function updateReplaySession(
 ): Promise<ReplaySession> {
   const body: Record<string, unknown> = {};
   if (payload.name !== undefined) body.name = payload.name;
+  if (payload.archived !== undefined) body.archived = payload.archived;
+  if (payload.groupName !== undefined) body.group_name = payload.groupName;
   if (payload.currentDate !== undefined) body.current_date = payload.currentDate;
   if (payload.hideFuture !== undefined) body.hide_future = payload.hideFuture;
   if (payload.adjustType !== undefined) body.adjust_type = payload.adjustType;
@@ -322,6 +331,11 @@ export async function importSessionRecords(
   };
 }
 
+export async function undoLastTrade(sessionId: number, trade: TradeRecord) {
+  const url = buildApiUrl(`/api/replay-sessions/${sessionId}/last-trade/${trade.id}`, { expected_date: trade.date });
+  await apiFetch(url, { method: "DELETE" });
+}
+
 export async function createSessionTrade(
   sessionId: number,
   code: string,
@@ -421,6 +435,8 @@ function toInstrument(item: InstrumentSearchItem): Instrument {
 
 function toReplaySession(item: ReplaySessionItem): ReplaySession {
   return {
+    archived: item.archived ?? false,
+    groupName: item.group_name ?? "",
     id: item.id,
     instrumentId: item.instrument_id,
     name: item.name,

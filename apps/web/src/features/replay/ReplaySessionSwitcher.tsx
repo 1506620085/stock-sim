@@ -1,5 +1,8 @@
 import { useEffect, useRef, useState } from "react";
-import { ChevronsUpDown, Plus, Pencil, Trash2 } from "lucide-react";
+import { createPortal } from "react-dom";
+import { ChevronsUpDown, Plus, Pencil, Trash2, Settings2 } from "lucide-react";
+import { AppDialogShell } from "../../components/AppDialog";
+import "./sessionTools.css";
 import type { ReplaySession } from "./types";
 import { formatSessionUpdatedAt } from "./sessionSelection";
 
@@ -11,6 +14,8 @@ type Props = {
   onSelect: (sessionId: number) => void;
   onCreate: () => void;
   onRename: (session: ReplaySession) => void;
+  onOrganize: (session: ReplaySession, groupName: string, archived: boolean) => Promise<boolean>;
+  onCopy: (session: ReplaySession) => Promise<boolean>;
   onDelete: (session: ReplaySession) => void;
 };
 
@@ -22,9 +27,32 @@ export function ReplaySessionSwitcher({
   onSelect,
   onCreate,
   onRename,
+  onOrganize,
+  onCopy,
   onDelete,
 }: Props) {
   const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState("");
+  const [archiveView, setArchiveView] = useState(false);
+  const [target, setTarget] = useState<ReplaySession | null>(null);
+  const [group, setGroup] = useState("");
+  const [archived, setArchived] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const keyword = query.trim().toLowerCase();
+  const groups = [...new Set(sessions.map(s => s.groupName).filter(Boolean))];
+  const results = sessions.filter(s => s.archived === archiveView &&
+    [s.name, s.groupName, "#" + s.id, s.currentDate].some(value => value.toLowerCase().includes(keyword)));
+
+  async function save(copy: boolean) {
+    if (!target || saving) return;
+    setSaving(true);
+    try {
+      const ok = copy ? await onCopy(target) : await onOrganize(target, group.trim(), archived);
+      if (ok) setTarget(null);
+    } finally {
+      setSaving(false);
+    }
+  }
   const rootRef = useRef<HTMLDivElement | null>(null);
   const active = sessions.find((item) => item.id === activeSessionId) ?? sessions[0] ?? null;
 
@@ -51,11 +79,15 @@ export function ReplaySessionSwitcher({
         aria-haspopup="listbox"
         className="replay-session-switcher-trigger"
         disabled={disabled || !active}
-        onClick={() => setOpen((value) => !value)}
+        onClick={() => {
+          setQuery("");
+          setArchiveView(!!active?.archived);
+          setOpen(value => !value);
+        }}
         type="button"
       >
         <span className="replay-session-switcher-copy">
-          <strong>{active?.name ?? "暂无复盘会话"}</strong>
+          <strong>{active?.archived ? "已归档 · " : ""}{active?.name ?? "暂无复盘会话"}</strong>
         </span>
         <ChevronsUpDown size={16} strokeWidth={2} />
       </button>
@@ -77,9 +109,16 @@ export function ReplaySessionSwitcher({
               新建复盘
             </button>
           </div>
+          <div className="session-find">
+            <input type="search" aria-label="搜索复盘会话" placeholder="名称、分组、编号或日期" value={query}
+              onChange={event => setQuery(event.target.value)} />
+            <button type="button" onClick={() => setArchiveView(value => !value)}>
+              {archiveView ? "看常用" : "看归档"}
+            </button>
+          </div>
           <div className="replay-session-switcher-list">
-            {sessions.length ? (
-              sessions.map((session) => {
+            {results.length ? (
+              results.map((session) => {
                 const selected = session.id === active?.id;
                 return (
                   <div className={`replay-session-switcher-item${selected ? " is-active" : ""}`} key={session.id}>
@@ -92,12 +131,21 @@ export function ReplaySessionSwitcher({
                       role="option"
                       type="button"
                     >
-                      <strong>{session.name}</strong>
+                      <strong>{session.groupName && `[${session.groupName}] `}{session.name}</strong>
                       <em>
                         #{session.id}
                         {session.updatedAt ? ` · ${formatSessionUpdatedAt(session.updatedAt)}` : ""}
                         {` · 复盘日 ${session.currentDate}`}
                       </em>
+                    </button>
+                    <button type="button" title="分组、归档或复制配置" aria-label={`管理 ${session.name}`}
+                      className="replay-session-switcher-action" onClick={() => {
+                        setOpen(false);
+                        setTarget(session);
+                        setGroup(session.groupName);
+                        setArchived(session.archived);
+                      }}>
+                      <Settings2 size={14} />
                     </button>
                     <button
                       aria-label={`重命名 ${session.name}`}
@@ -125,11 +173,24 @@ export function ReplaySessionSwitcher({
                 );
               })
             ) : (
-              <p className="replay-session-switcher-empty">还没有复盘会话，点击「新建复盘」开始。</p>
+              <p className="replay-session-switcher-empty">{keyword ? "没有匹配的会话" : archiveView ? "暂无归档会话" : "暂无常用会话"}</p>
             )}
           </div>
         </div>
       ) : null}
+      {target && createPortal(<AppDialogShell open title="管理复盘会话" onClose={() => !saving && setTarget(null)} showCloseButton>
+        <div className="session-organize">
+          <strong>{target?.name}</strong>
+          <label>分组名称<input list="session-groups" placeholder="留空取消分组" maxLength={40} disabled={saving}
+            value={group} onChange={event => setGroup(event.target.value)} /></label>
+          <datalist id="session-groups">{groups.map(name => <option key={name} value={name} />)}</datalist>
+          <label><input type="checkbox" checked={archived} disabled={saving} onChange={event => setArchived(event.target.checked)} /> 归档到单独列表</label>
+          <small>归档只改变分类，仍可继续复盘，保留全部成交和统计。</small>
+          <button type="button" className="primary-button" disabled={saving || disabled} onClick={() => void save(false)}>保存分类</button>
+          <small>复制沿用原会话已保存的日期、指标、分组与费率，不复制交易和复盘记录。</small>
+          <button className="secondary-button" type="button" disabled={saving || disabled} onClick={() => void save(true)}>复制配置并新建会话</button>
+        </div>
+      </AppDialogShell>, document.body)}
     </div>
   );
 }

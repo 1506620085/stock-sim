@@ -72,6 +72,9 @@ class WatchlistItem(SQLModel, table=True):
 class ReplaySession(SQLModel, table=True):
     __tablename__ = "replay_sessions"
 
+    archived: bool = Field(default=False, nullable=False)
+    group_name: str = Field(default="", max_length=40, nullable=False)
+
     id: int | None = Field(default=None, sa_column=Column(BigInteger, primary_key=True, autoincrement=True))
     instrument_id: int = Field(sa_column=Column(BigInteger, ForeignKey("instruments.id", ondelete="CASCADE"), nullable=False))
     name: str = Field(sa_column=Column(String(128), nullable=False))

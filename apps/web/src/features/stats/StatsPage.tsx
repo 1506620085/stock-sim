@@ -8,6 +8,7 @@ import { TagDetailPanel } from "./TagDetailPanel";
 import { TagDonutChart } from "./TagDonutChart";
 import { TagPeekDrawer } from "./TagPeekDrawer";
 import { TrainingFocusPanel } from "./TrainingFocusPanel";
+import { SessionLedger, SettlementHistory } from "./SessionLedger";
 import { aggregateTagStats, listTagOccurrences } from "./tagAggregation";
 import { formatTrainingRhythm, pickTrainingFocusTags } from "./trainingFocus";
 
@@ -39,6 +40,20 @@ const emptySummary: StatsSummary = {
 };
 
 export function StatsPage() {
+  const [view, setView] = useState("交易概览");
+  return (
+    <section className="stats-page">
+      <div className="ledger-tabs" role="group" aria-label="统计视图">
+        {["交易概览", "资金与风险", "结算记录"].map(label =>
+          <button type="button" key={label} aria-pressed={view === label} onClick={() => setView(label)}>{label}</button>
+        )}
+      </div>
+      {view === "交易概览" ? <Overview /> : view === "资金与风险" ? <SessionLedger /> : <SettlementHistory />}
+    </section>
+  );
+}
+
+function Overview() {
   const [summary, setSummary] = useState<StatsSummary>(emptySummary);
   const [tagDrawerOpen, setTagDrawerOpen] = useState(false);
   const [tagDetailOpen, setTagDetailOpen] = useState(true);
@@ -125,7 +140,7 @@ export function StatsPage() {
   ];
 
   return (
-    <section className="stats-page">
+    <>
       <div className="stats-grid">
         <MetricCard icon={ListChecks} label="复盘次数" value={summary.total_sessions.toLocaleString("zh-CN")} />
         <MetricCard icon={BarChart3} label="交易次数" value={summary.total_trades.toLocaleString("zh-CN")} meta={`买 ${summary.buy_count} / 卖 ${summary.sell_count}`} />
@@ -219,7 +234,7 @@ export function StatsPage() {
           />
         </section>
       </div>
-    </section>
+    </>
   );
 }
 
@@ -268,7 +283,7 @@ function BarRow({ label, max, value }: { label: string; max: number; value: numb
 
 function computeMaxDrawdownRate(capitalBase: number, mtmEquityCurve: number[]) {
   if (!(capitalBase > 0) || !mtmEquityCurve.length) return 0;
-  let peak = Number.NEGATIVE_INFINITY;
+  let peak = capitalBase;
   let maxDrawdown = 0;
   for (const offset of mtmEquityCurve) {
     const equity = capitalBase + offset;

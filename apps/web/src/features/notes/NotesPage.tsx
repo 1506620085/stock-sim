@@ -162,6 +162,18 @@ function JournalPanel() {
   const [allSymbols, setAllSymbols] = useState<string[]>([]);
   const [loading, setLoading] = useState(true);
 
+  const [search, setSearch] = useState("");
+  const visibleEntries = useMemo(() => {
+    const words = search.normalize("NFKC").trim().toLowerCase().split(/\s+/).filter(Boolean);
+    if (!words.length) return entries;
+    return entries.filter((entry) => {
+      const text = [entry.entryDate, entry.symbolName, entry.symbolCode, entry.reason,
+        entry.planNote, entry.emotionNote, entry.resultNote, ...entry.tags]
+        .join(" ").normalize("NFKC").toLowerCase();
+      return words.every((word) => text.includes(word));
+    });
+  }, [entries, search]);
+
   const allTags = useMemo(() => {
     const set = new Set<string>();
     entries.forEach((entry) => entry.tags.forEach((tag) => set.add(tag)));
@@ -331,10 +343,15 @@ function JournalPanel() {
         </div>
 
         {loading ? <p className="empty-copy">加载中…</p> : null}
-        {!loading && !entries.length ? <p className="empty-copy">暂无实盘笔记，点击「新建笔记」开始记录。</p> : null}
+        <input type="search" aria-label="搜索实盘笔记" placeholder="搜索日期、标的、正文或标签"
+          value={search} onChange={(event) => setSearch(event.target.value)} />
+        {!loading && !visibleEntries.length ? <p className="empty-copy">
+          {search.trim() || sideFilter !== "all" || tagFilter || symbolFilter
+            ? "没有匹配的笔记，请调整关键词或筛选条件。" : "暂无实盘笔记，点击「新建笔记」开始记录。"}
+        </p> : null}
 
         <div className="notes-card-list">
-          {entries.map((entry) => (
+          {visibleEntries.map((entry) => (
             <article className="notes-card" key={entry.id}>
               <div className="notes-card-head">
                 <div>
