@@ -4,7 +4,7 @@ from fastapi.responses import JSONResponse
 from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 
 from app.core.config import get_settings
-from app.routers import health, instruments, notes, replay_sessions, settings as settings_router, stats, storage, trades, watchlist
+from app.routers import health, instruments, notes, replay_sessions, settings as settings_router, stats, storage, trades, training, watchlist
 
 settings = get_settings()
 
@@ -33,6 +33,7 @@ app.include_router(instruments.router)
 app.include_router(watchlist.router)
 app.include_router(replay_sessions.router)
 app.include_router(trades.router)
+app.include_router(training.router)
 app.include_router(stats.router)
 app.include_router(notes.router)
 app.include_router(storage.router)

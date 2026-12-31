@@ -2,7 +2,7 @@ from datetime import date, datetime, timezone
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import BigInteger, Boolean, Column, Date, DateTime, ForeignKey, Index, Integer, Numeric, String, Text, UniqueConstraint
+from sqlalchemy import BigInteger, Boolean, Column, Date, DateTime, ForeignKey, Index, Integer, Numeric, String, Text, UniqueConstraint, text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlmodel import Field, SQLModel
 
@@ -81,6 +81,24 @@ class ReplaySession(SQLModel, table=True):
     adjust_type: str = Field(default="qfq", sa_column=Column(String(16), nullable=False))
     indicator_config: dict[str, Any] = Field(default_factory=dict, sa_column=Column(JSONB, nullable=False))
     fee_template_id: int | None = Field(default=None, sa_column=Column(BigInteger, ForeignKey("fee_templates.id", ondelete="SET NULL")))
+    created_at: datetime = Field(default_factory=utc_now, sa_column=timestamp_column())
+    updated_at: datetime = Field(default_factory=utc_now, sa_column=timestamp_column())
+
+
+class TrainingRun(SQLModel, table=True):
+    """Standalone practice account. The market window and fee rules are fixed at the draw."""
+    __tablename__ = "training_runs"
+    __table_args__ = (
+        Index("uq_training_active", "status", unique=True,
+              postgresql_where=text("status = 'active'"), sqlite_where=text("status = 'active'")),
+    )
+
+    id: int | None = Field(default=None, sa_column=Column(BigInteger, primary_key=True, autoincrement=True))
+    status: str = Field(default="active", max_length=16)
+    settings: dict[str, Any] = Field(sa_column=Column(JSONB, nullable=False))
+    market: dict[str, Any] = Field(sa_column=Column(JSONB, nullable=False))
+    decisions: list[dict[str, Any]] = Field(default_factory=list, sa_column=Column(JSONB, nullable=False))
+    summary: dict[str, Any] = Field(default_factory=dict, sa_column=Column(JSONB, nullable=False))
     created_at: datetime = Field(default_factory=utc_now, sa_column=timestamp_column())
     updated_at: datetime = Field(default_factory=utc_now, sa_column=timestamp_column())
 

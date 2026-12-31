@@ -7,6 +7,7 @@ from app.models.core import (
     Trade,
     TradeReview,
     TradingRule,
+    TrainingRun,
     WatchlistItem,
 )
 
@@ -19,5 +20,6 @@ __all__ = [
     "Trade",
     "TradeReview",
     "TradingRule",
+    "TrainingRun",
     "WatchlistItem",
 ]

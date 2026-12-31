@@ -1,0 +1,155 @@
+.panel.training-ledger {
+  grid-column: 1 / -1;
+  min-width: 0;
+  overflow: hidden;
+  padding: 0;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+
+.training-ledger > header,
+.training-ledger h2,
+.training-ledger label,
+.training-ledger-trend {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.training-ledger > header {
+  flex-wrap: wrap;
+  gap: 8px 24px;
+  padding: 8px 16px;
+  min-height: 52px;
+}
+
+.panel.training-ledger h2 {
+  margin: 0 auto 0 0;
+  font-size: 16px;
+}
+
+.training-ledger small,
+.training-ledger-trend {
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--muted);
+}
+
+.training-ledger label {
+  cursor: pointer;
+}
+
+.training-ledger-empty {
+  margin: 0;
+  padding: 24px 16px;
+  border-top: 1px solid var(--line);
+  text-align: center;
+  color: var(--muted);
+}
+
+.training-ledger-scroll {
+  overflow: auto;
+  max-height: 320px;
+  border-top: 1px solid var(--line);
+}
+
+.training-ledger-scroll:focus-visible {
+  outline: 2px solid var(--accent-line);
+  outline-offset: -2px;
+}
+
+.training-ledger table {
+  width: 100%;
+  border-spacing: 0;
+  text-align: right;
+  white-space: nowrap;
+}
+
+.training-ledger :is(th, td) {
+  padding: 9px 12px;
+  line-height: 1.5;
+  font-weight: 400;
+}
+
+.training-ledger :is(th, td):is(:first-child, :nth-child(2), :last-child) {
+  text-align: left;
+}
+
+.training-ledger thead th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--bg);
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.training-ledger tbody th {
+  position: sticky;
+  left: 0;
+  background: var(--panel);
+}
+
+.training-ledger thead th:first-child {
+  left: 0;
+  z-index: 2;
+}
+
+.training-ledger tbody th small {
+  display: block;
+}
+
+.training-ledger tbody tr + tr > * {
+  border-top: 1px solid #edf1ef;
+}
+
+.training-ledger tbody tr:hover > * {
+  background: var(--accent-soft);
+}
+
+.training-ledger td:last-child {
+  width: 25%;
+  min-width: 160px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.training-ledger-side {
+  display: inline-block;
+  border-radius: 4px;
+  background: var(--bg);
+  padding: 2px 7px;
+  color: var(--muted);
+  font-weight: 500;
+  font-size: 12px;
+}
+
+.training-ledger-side[data-side="buy"] {
+  background: #fff1ef;
+  color: #bb3329;
+}
+
+.training-ledger-side[data-side="sell"] {
+  background: #e8f7f0;
+  color: #11754f;
+}
+
+@media (max-width: 660px) {
+  .training-ledger > header {
+    gap: 6px 12px;
+    padding: 12px;
+  }
+
+  .training-ledger-trend {
+    order: 1;
+    width: 100%;
+  }
+
+  .training-ledger :is(th, td) {
+    padding: 8px;
+  }
+
+  .training-ledger :is(th, td):first-child {
+    box-shadow: 1px 0 var(--line);
+  }
+}

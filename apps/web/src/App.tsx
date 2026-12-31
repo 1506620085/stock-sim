@@ -30,7 +30,7 @@ const menuItems: MenuItem[] = [
 const pageMeta: Record<PageId, { eyebrow: string; title: string; badge: string }> = {
   watchlist: { eyebrow: "Watchlist", title: "自选列表", badge: "自选管理" },
   replay: { eyebrow: "Replay", title: "K 线复盘工作台", badge: "默认页面" },
-  training: { eyebrow: "Training", title: "训练", badge: "规划中" },
+  training: { eyebrow: "Training", title: "复盘训练", badge: "随机训练" },
   calculators: { eyebrow: "Tools", title: "交易计算器", badge: "工具箱" },
   stats: { eyebrow: "Trade Stats", title: "交易统计", badge: "统计面板" },
   notes: { eyebrow: "Journal", title: "交易笔记", badge: "实盘与规则" },
