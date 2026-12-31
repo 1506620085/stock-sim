@@ -202,7 +202,7 @@ export function KnowledgeBasePanel() {
     const target = nodes.find((item) => item.id === id);
     if (!target) return;
     const label = target.nodeType === "folder" ? "目录及其下全部内容" : "笔记";
-    if (!window.confirm(`确认删除该${label}？`)) return;
+    if (!window.confirm(`确认将该${label}移入回收站？可在业务中心的笔记管理中恢复。`)) return;
     await docSaves.drain();
     await deleteTradingRule(id);
     const deleted = new Set([id]);

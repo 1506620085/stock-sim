@@ -34,6 +34,8 @@ export function TrainingPage() {
 
   useEffect(() => {
     let ignore = false;
+    const requested = Number(new URLSearchParams(location.search).get("run"));
+    if (requested > 0) void loadTraining(requested).then(data => { if (!ignore) setRun(data); }).catch(() => undefined);
     void listTraining()
       .then(data => { if (!ignore) setList(data); })
       .catch(reason => { if (!ignore) setError(trainingError(reason)); })
@@ -57,6 +59,7 @@ export function TrainingPage() {
   }
 
   function home() {
+    window.history.replaceState({}, "", "/training");
     void perform(async () => {
       const data = await listTraining();
       setList(data);

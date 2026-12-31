@@ -15,11 +15,50 @@ from app.services.training_pool import draw_window
 LOT = 100
 
 
+def market_pick(session, options):
+    from sqlalchemy import text
+    from sqlalchemy.dialects.postgresql import insert
+    from app.models import Instrument
+    from app.services.market_data.sync import sync_daily_bars
+    from app.services.market_data.akshare_provider import MarketDataError
+
+    item = session.execute(text("""SELECT * FROM market_catalog WHERE (:kind='all' OR kind=:kind)
+        ORDER BY random() LIMIT 1"""), {"kind": options.asset_type}).mappings().first()
+    if not item:
+        raise HTTPException(409, "请先在业务中心更新所选类型的市场清单")
+    code, exchange = item.symbol.split(".")
+    session.execute(insert(Instrument).values(code=code, exchange=exchange, symbol=item.symbol,
+        name=item.name, asset_type=item.kind).on_conflict_do_nothing(index_elements=["symbol"]))
+    instrument = session.exec(select(Instrument).where(Instrument.symbol == item.symbol)).one()
+    try:
+        sync_daily_bars(session, instrument, None, None, options.adjust_type, incremental=True)
+    except MarketDataError as exc:
+        raise HTTPException(503, "抽取行情失败，请稍后重试") from exc
+    return instrument.id
+
+
+def fits(scene, bars):
+    closes = [float(b.close) for b in bars[-20:]]
+    change = closes[-1] / closes[0] - 1
+    movement = sum(abs(b/a - 1) for a,b in zip(closes, closes[1:])) / 19
+    return {"any": True, "bull": change >= .05, "bear": change <= -.05, "flat": abs(change)<.03,
+            "volatile": movement >= .02, "quiet": movement <= .01,
+            "breakout": closes[-1] > max(closes[:-1]), "stop": closes[-1] < min(closes[:-1]),
+            "pullback": change > 0 and closes[-1] < max(closes[:-1])*.97}[scene]
+
+
 def new_run(session: Session, options: TrainingOptions) -> TrainingRun:
-    instrument, bars = draw_window(
-        session, pool=options.pool, asset_type=options.asset_type, adjust_type=options.adjust_type,
-        days=options.days, history=options.history, start_from=options.start_from, start_to=options.start_to,
-    )
+    chosen = market_pick(session, options) if options.pool=="market" else None
+    for _ in range(24):
+        instrument, bars = draw_window(
+            session, pool="all" if chosen else options.pool, chosen_id=chosen, asset_type=options.asset_type,
+            adjust_type=options.adjust_type, days=options.days, history=options.history,
+            start_from=options.start_from, start_to=options.start_to,
+        )
+        if fits(options.scene, bars[:options.history+1]):
+            break
+    else:
+        raise HTTPException(409, "本次未抽到目标形态，请重抽或放宽条件")
     template = session.exec(select(FeeTemplate).where(
         FeeTemplate.asset_type == instrument.asset_type, FeeTemplate.is_default.is_(True)
     )).first()

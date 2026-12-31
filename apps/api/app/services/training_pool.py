@@ -43,6 +43,7 @@ def draw_window(
     history: int,
     start_from: date | None,
     start_to: date | None,
+    chosen_id: int | None = None,
 ) -> tuple[Instrument, list[KlineDaily]]:
     """先等概率抽标的，再在该标的的可选开局日中等概率抽一天。"""
     if pool not in {"all", "watchlist"} or asset_type not in {"all", "stock", "etf"}:
@@ -58,6 +59,8 @@ def draw_window(
         .join(Instrument, Instrument.id == KlineDaily.instrument_id)
         .where(valid, Instrument.is_active.is_(True), Instrument.asset_type.in_(("stock", "etf")))
     )
+    if chosen_id is not None:
+        dates = dates.where(Instrument.id == chosen_id)
     if pool == "watchlist":
         dates = dates.join(WatchlistItem, WatchlistItem.instrument_id == Instrument.id)
     if asset_type != "all":

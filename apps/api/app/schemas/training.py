@@ -5,7 +5,8 @@ from pydantic import BaseModel, Field, PositiveInt
 
 
 class TrainingOptions(BaseModel):
-    pool: Literal["all", "watchlist"] = "all"
+    pool: Literal["all", "watchlist", "market"] = "all"
+    scene: Literal["any","bull","bear","flat","volatile","quiet","breakout","pullback","stop"] = "any"
     asset_type: Literal["all", "stock", "etf"] = "all"
     adjust_type: Literal["qfq", "hfq", "none"] = "qfq"
     blind: bool = True

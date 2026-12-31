@@ -1,5 +1,7 @@
 import { showError } from "../components/toast";
 
+export const activeAccount = sessionStorage.getItem("simulation-account") || "1";
+
 const configuredBase = import.meta.env.VITE_API_BASE_URL?.toString().replace(/\/$/, "") ?? "";
 
 /** 默认空字符串，开发/预览时走 Vite `/api` 代理；生产可设 VITE_API_BASE_URL 或由 Nginx 同域转发。 */
@@ -58,7 +60,9 @@ export async function apiFetch(input: RequestInfo | URL, init?: RequestInit, opt
   let response: Response;
 
   try {
-    response = await fetch(input, init);
+    const headers = new Headers(init?.headers);
+    headers.set("X-Account-Id", activeAccount);
+    response = await fetch(input, { ...init, headers });
   } catch {
     const message = "无法连接服务器，请确认后端已启动且网络正常";
     if (!options.silent) showError(message);

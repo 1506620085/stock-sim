@@ -70,6 +70,7 @@ class WatchlistItem(SQLModel, table=True):
 
 
 class ReplaySession(SQLModel, table=True):
+    account_id: int = Field(default=1, foreign_key="simulation_account.id")
     __tablename__ = "replay_sessions"
 
     archived: bool = Field(default=False, nullable=False)
@@ -107,6 +108,7 @@ class TrainingRun(SQLModel, table=True):
 
 
 class Trade(SQLModel, table=True):
+    account_id: int = Field(default=1, foreign_key="simulation_account.id")
     __tablename__ = "trades"
     __table_args__ = (
         Index("ix_trades_session_date", "session_id", "trade_date"),
@@ -129,6 +131,7 @@ class Trade(SQLModel, table=True):
 
 
 class TradeReview(SQLModel, table=True):
+    account_id: int = Field(default=1, foreign_key="simulation_account.id")
     __tablename__ = "trade_reviews"
 
     id: int | None = Field(default=None, sa_column=Column(BigInteger, primary_key=True, autoincrement=True))
@@ -202,6 +205,7 @@ class TradingRule(SQLModel, table=True):
 
 
 class SimulationAccount(SQLModel, table=True):
+    name: str = Field(default="默认账户", max_length=48)
     __tablename__ = "simulation_account"
 
     id: int = Field(primary_key=True)
@@ -213,6 +217,7 @@ class SimulationAccount(SQLModel, table=True):
 
 
 class Settlement(SQLModel, table=True):
+    account_id: int = Field(default=1, foreign_key="simulation_account.id")
     # No foreign key: the receipt must survive deletion of the replay session.
     __tablename__ = "settlements"
 

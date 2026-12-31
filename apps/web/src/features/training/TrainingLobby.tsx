@@ -58,7 +58,13 @@ function Setup({ options, busy, onChange, onStart }: Pick<Props, "options" | "bu
       </div>
       <fieldset disabled={busy} className="tr-fields">
         <Choices<TrainingOptions["pool"]> label="抽取范围" value={options.pool}
-          items={[["all", "本地行情库"], ["watchlist", "我的自选"]]} onChange={pool => patch({ pool })} />
+          items={[["all", "本地行情库"], ["watchlist", "我的自选"], ["market", "全市场"]]} onChange={pool => patch({ pool })} />
+        {options.pool === "market" && <small>先在业务中心更新市场清单，抽中后按需联网同步。</small>}
+        <label className="tr-field">开局形态（仅按已揭示的近 20 日筛选）
+          <select value={options.scene ?? "any"} onChange={e => patch({ scene: e.target.value as TrainingOptions["scene"] })}>
+            {Object.entries({any:"不限",bull:"上涨",bear:"下跌",flat:"横盘",volatile:"高波动",quiet:"低波动",breakout:"突破",pullback:"回调",stop:"破位止损练习"}).map(([key,label]) => <option key={key} value={key}>{label}</option>)}
+          </select>
+        </label>
         <Choices<TrainingOptions["asset_type"]> label="标的类型" value={options.asset_type}
           items={[["all", "全部"], ["stock", "股票"], ["etf", "ETF"]]} onChange={asset_type => patch({ asset_type })} />
         <Choices<TrainingOptions["days"]> label="训练周期（交易日）" value={options.days}

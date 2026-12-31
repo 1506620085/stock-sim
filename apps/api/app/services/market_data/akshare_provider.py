@@ -464,6 +464,8 @@ def _symbol_from_code(code: str) -> str:
 
 
 def _exchange_from_code(code: str) -> str:
+    if code.startswith("920"):
+        return "BJ"
     if code.startswith(("5", "6", "9")):
         return "SH"
     if code.startswith(("0", "1", "2", "3")):

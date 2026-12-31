@@ -1,7 +1,8 @@
 import type { AdjustType } from "../settings/api";
 
 export type TrainingOptions = {
-  pool: "all" | "watchlist";
+  pool: "all" | "watchlist" | "market";
+  scene?: "any" | "bull" | "bear" | "flat" | "volatile" | "quiet" | "breakout" | "pullback" | "stop";
   asset_type: "all" | "stock" | "etf";
   adjust_type: AdjustType;
   blind: boolean;

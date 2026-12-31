@@ -1,4 +1,7 @@
-import { useEffect, useMemo, useState } from "react";
+import { lazy, Suspense, useEffect, useMemo, useState } from "react";
+import { PanelsTopLeft } from "lucide-react";
+import { activeAccount } from "./api/client";
+const Business = lazy(() => import("./features/business/Business"));
 import { BarChart3, Calculator, CandlestickChart, Dumbbell, NotebookPen, Settings, Star } from "lucide-react";
 import { CalculatorsPage } from "./features/calculators/CalculatorsPage";
 import { NotesPage } from "./features/notes/NotesPage";
@@ -8,7 +11,7 @@ import { StatsPage } from "./features/stats/StatsPage";
 import { TrainingPage } from "./features/training/TrainingPage";
 import { WatchlistPage } from "./features/watchlist/WatchlistPage";
 
-type PageId = "watchlist" | "replay" | "training" | "calculators" | "stats" | "notes" | "settings";
+type PageId = "watchlist" | "replay" | "training" | "calculators" | "stats" | "notes" | "settings" | "business";
 
 type MenuItem = {
   id: PageId;
@@ -24,10 +27,12 @@ const menuItems: MenuItem[] = [
   { id: "calculators", label: "交易计算器", path: "/calculators", icon: Calculator },
   { id: "stats", label: "交易统计", path: "/stats", icon: BarChart3 },
   { id: "notes", label: "交易笔记", path: "/notes", icon: NotebookPen },
+  { id: "business", label: "业务中心", path: "/business", icon: PanelsTopLeft },
   { id: "settings", label: "系统设置", path: "/settings", icon: Settings },
 ];
 
 const pageMeta: Record<PageId, { eyebrow: string; title: string; badge: string }> = {
+  business: { eyebrow: "Workspace", title: "业务中心", badge: "模拟账户 #" + activeAccount },
   watchlist: { eyebrow: "Watchlist", title: "自选列表", badge: "自选管理" },
   replay: { eyebrow: "Replay", title: "K 线复盘工作台", badge: "默认页面" },
   training: { eyebrow: "Training", title: "复盘训练", badge: "随机训练" },
@@ -65,7 +70,7 @@ export default function App() {
     <main className="app-shell">
       <nav className="icon-rail" aria-label="主导航">
         <div className="brand-mark" aria-label="Stock Sim">
-          S
+          {activeAccount === "1" ? "S" : "#" + activeAccount}
         </div>
         <div className="nav-items">
           {menuItems.map((item) => {
@@ -107,6 +112,7 @@ export default function App() {
 }
 
 function PageContent({ activePage }: { activePage: PageId }) {
+  if (activePage === "business") return <Suspense fallback={<p>正在加载业务中心…</p>}><Business /></Suspense>;
   if (activePage === "watchlist") {
     return <WatchlistPage />;
   }

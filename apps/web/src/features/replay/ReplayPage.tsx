@@ -1,4 +1,5 @@
 import { createId } from "../../utils/id";
+import { apiJson as getRisk, buildApiUrl as riskUrl } from "../../api/client";
 import { undoLastTrade } from "./api";
 import { hasLegacyBalance, useAccount } from "./account";
 import { calculateReviewMetrics, reviewsThrough, sessionTrades } from "./reviewMetrics";
@@ -935,6 +936,14 @@ export function ReplayPage() {
 
     setSubmittingTrade(true);
     try {
+      const limits = await getRisk<{stop?: number; target?: number; max_loss?: number; max_position?: number}>(riskUrl("/api/business/plans/" + replaySession.id));
+      const warnings = [
+        limits.stop && tradePrice <= limits.stop && "价格已触及止损线",
+        limits.target && tradePrice >= limits.target && "价格已触及止盈线",
+        tradeSide === "buy" && limits.max_position && "持仓成本上限 " + limits.max_position + "%",
+        tradeSide === "buy" && limits.stop && "按止损价估算本单价差损失 " + Math.max(0, (tradePrice - limits.stop) * normalizedQuantity).toFixed(2) + " 元（未含费用）",
+      ].filter(Boolean);
+      if (warnings.length && !window.confirm([...warnings, "继续提交该笔模拟交易？"].join("\n"))) return;
       const order = {
         expectedDate: selectedBar.date,
         side: tradeSide,

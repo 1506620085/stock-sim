@@ -189,7 +189,7 @@ def list_all_trades(session: Session = Depends(get_session)) -> list[Trade]:
 
 def account_row(session: Session, *, read_only: bool = False) -> SimulationAccount:
     # Hold a shared lock during reads so settlement cannot race the FIFO query.
-    query = (select(SimulationAccount).where(SimulationAccount.id == 1)
+    query = (select(SimulationAccount).where(SimulationAccount.id == session.info.get("account_id", 1))
              .with_for_update(read=read_only).execution_options(populate_existing=True))
     return session.exec(query).one()
 
@@ -261,6 +261,7 @@ def validate_timeline(session_id: int, session: Session, account: SimulationAcco
 
 @router.post("/api/account/reset", response_model=AccountResetResult)
 def reset_account(payload: AccountResetRequest, session: Session = Depends(get_session)) -> AccountResetResult:
+    mark_operation(session, "RESET")
     if payload.starting_cash is None and not payload.clear_trades:
         return AccountResetResult()
     account = account_row(session)
@@ -315,6 +316,7 @@ def clear_session_trades(
             detail="sell_price_basis must be one of high, low, open, close, mid",
         )
 
+    mark_operation(session, "SETTLE")
     existing_trades = validate_timeline(session_id, session)
     if existing_trades and existing_trades[-1].trade_date > replay_session.current_date:
         raise HTTPException(409, f"存在未来交易，请先推进复盘日至 {existing_trades[-1].trade_date} 或之后再结算")
@@ -398,6 +400,7 @@ def import_session_records(
     if payload.replace and not payload.trades:
         raise HTTPException(400, "部分导出或空文件不能覆盖会话，请使用完整备份")
     ids = set()
+    mark_operation(session, "IMPORT")
     for row, item in enumerate(payload.trades, 2):
         if item.side.lower().strip() not in {"买入", "卖出", "buy", "sell"} or len(item.price_rule.strip()) > 24:
             raise HTTPException(400, f"买卖记录第 {row} 行方向或定价规则无效")
@@ -561,7 +564,10 @@ def create_trade(session_id: int, payload: TradeCreate, session: Session = Depen
         emotion_score=payload.emotion_score,
     )
     session.add(trade)
-    validate_timeline(session_id, session, account)
+    timeline = validate_timeline(session_id, session, account)
+    if session.get_bind().dialect.name == "postgresql":
+        from app.services.risk import enforce
+        enforce(session, trade, timeline, account)
     session.commit()
     session.refresh(trade)
     return trade
@@ -594,6 +600,7 @@ def undo_last_trade(session_id: int, trade_id: int, expected_date: date, session
         if (trade_id in (review.start_trade_id, review.end_trade_id) or
                 not isinstance(end, str) or end >= expected_date.isoformat()):
             raise HTTPException(409, "已有复盘可能引用本次成交，无法直接撤销")
+    mark_operation(session, "UNDO")
     session.delete(latest)
     validate_timeline(session_id, session, account)
     session.commit()
@@ -665,6 +672,12 @@ def ensure_replay_session(session_id: int, session: Session, *, lock: bool = Fal
     if not replay_session:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Replay session not found")
     return replay_session
+
+
+def mark_operation(session: Session, action: str) -> None:
+    if session.get_bind().dialect.name == "postgresql":
+        from sqlalchemy import text
+        session.execute(text("SELECT set_config('stock_sim.operation', :action, true)"), {"action": action})
 
 
 def get_current_bar(replay_session: ReplaySession, session: Session) -> KlineDaily:
