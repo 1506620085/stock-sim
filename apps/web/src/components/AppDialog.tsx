@@ -32,15 +32,36 @@ export function AppDialogShell({
   headerActions,
 }: AppDialogShellProps) {
   const titleId = useId();
+  const dialog = useRef<HTMLDivElement>(null);
+  const close = useRef(onClose);
+  close.current = onClose;
 
   useEffect(() => {
-    if (!open) return;
+    const panel = dialog.current;
+    if (!open || !panel) return;
+    const previous = document.activeElement;
+    const controls = () => Array.from(panel.querySelectorAll<HTMLElement>(
+      'button:not([disabled]), input:not([disabled]), textarea:not([disabled]), select:not([disabled]), a[href], [tabindex="0"]'
+    )).filter(el=>el.getClientRects().length);
+    if (!panel.contains(previous)) (controls()[0] ?? panel).focus({preventScroll:true});
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") onClose();
+      const dialogs = document.querySelectorAll('.app-dialog[aria-modal="true"]');
+      if (event.defaultPrevented || dialogs[dialogs.length-1]!==panel) return;
+      if (event.key === "Escape") close.current();
+      if (event.key !== "Tab") return;
+      const items = controls();
+      const first = items[0] ?? panel, last = items[items.length-1] ?? panel;
+      if (document.activeElement === (event.shiftKey ? first : last) || document.activeElement === panel) {
+        event.preventDefault();
+        (event.shiftKey ? last : first).focus();
+      }
     };
     document.addEventListener("keydown", handleKeyDown);
-    return () => document.removeEventListener("keydown", handleKeyDown);
-  }, [onClose, open]);
+    return () => {
+      document.removeEventListener("keydown", handleKeyDown);
+      if (previous instanceof HTMLElement && !panel.contains(previous)) previous.focus({preventScroll:true});
+    };
+  }, [open]);
 
   if (!open) return null;
 
@@ -52,6 +73,8 @@ export function AppDialogShell({
     >
       <div
         aria-labelledby={titleId}
+        ref={dialog}
+        tabIndex={-1}
         aria-modal="true"
         className={["app-dialog", confirm ? "app-dialog--confirm" : "", className].filter(Boolean).join(" ")}
         onClick={(event) => event.stopPropagation()}

@@ -3,7 +3,7 @@
  * 主图指标切换：左上角「MA▼」按钮、指标选择模态框、参数设置对话框。
  */
 import { useEffect, useState, type Dispatch, type MouseEvent, type SetStateAction } from "react";
-import { ColorPicker } from "antd";
+import { lazy, Suspense } from "react";
 import type { Color } from "antd/es/color-picker";
 import { Settings } from "lucide-react";
 import { AppDialogShell } from "../../components/AppDialog";
@@ -522,6 +522,8 @@ function MaLineRow({ line, onChange }: { line: MaLineConfig; onChange: (next: Ma
   );
 }
 
+const ColorPicker = lazy(() => import("antd/es/color-picker"));
+
 function MaColorPicker({
   value,
   disabled = false,
@@ -532,6 +534,7 @@ function MaColorPicker({
   onChange: (hex: string) => void;
 }) {
   return (
+    <Suspense fallback={<span className="ma-line-color-swatch" style={{background:value}} />}>
     <ColorPicker
       arrow={false}
       className="ma-line-color-picker"
@@ -549,5 +552,6 @@ function MaColorPicker({
         <span aria-hidden="true" className="ma-line-color-swatch" style={{ background: value }} />
       </button>
     </ColorPicker>
+    </Suspense>
   );
 }

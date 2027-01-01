@@ -30,9 +30,9 @@ export function Finance(){
   const [sessions,rules]=data;
   if(!sessions.length)return <><Archive/><p>请在复盘页创建会话，再配置交易风控和查看资产。</p></>;
   const sid=selected||sessions[0].id;
-  return <><Archive/><label>复盘会话<select value={sid} onChange={e=>set(+e.target.value)}>
+  return <><label className="biz-session">复盘会话<select value={sid} onChange={e=>set(+e.target.value)}>
     {sessions.map(s=><option key={s.id} value={s.id}>#{s.id} {s.name} · {s.currentDate}</option>)}</select></label>
-    <Detail key={sid} sid={sid} rules={rules}/></>;
+    <Detail key={sid} sid={sid} rules={rules}/><Archive/></>;
 }
 
 function Detail({sid,rules}:{sid:number;rules:{id:number;title:string}[]}){
@@ -43,7 +43,13 @@ function Detail({sid,rules}:{sid:number;rules:{id:number;title:string}[]}){
   const marks=new Map(d.marks.map(m=>[m.trade_id,m]));
   const ledger=[["日期","成交编号","方向","股数","价格","费用","现金变动","余额","持仓","已实现盈亏"],...d.rows.map(r=>[r.day,r.id,r.side==="buy"?"买入":"卖出",r.quantity,r.price,r.fee,r.delta,r.cash,r.position,r.realized])];
   return <>
-    <h3>下单风控</h3><div className="biz-row">
+    <div className="biz-metrics account-metrics">
+      <span>资金基数（元）<b>{fmt(d.base)}</b></span>
+      <span>可用现金（元）<b>{fmt(d.cash)}</b></span>
+      <span>成交笔数<b>{d.rows.length}</b></span>
+      <span className={d.audit_delta||d.mismatches.length?"biz-alert":""}>对账差额（元）<b>{fmt(d.audit_delta)}</b></span>
+    </div>
+    <h3>下单风控</h3><div className="biz-row risk-fields">
       {(Object.keys(limits) as (keyof typeof limits)[]).map(k=><label key={k}>{limits[k]}
         <input type="number" step="any" min="0" placeholder="不限" value={values[k]??""} onChange={e=>set({...values,[k]:e.target.value?Number(e.target.value):null})}/></label>)}
       <label>执行规则<select value={values.rule_id??""} onChange={e=>set({...values,rule_id:+e.target.value||null})}>
@@ -53,7 +59,7 @@ function Detail({sid,rules}:{sid:number;rules:{id:number;title:string}[]}){
     <p>新买单按持仓成本占资金基数的比例限仓，损失按止损价差和买入费用估算。止盈止损仅提示，不自动成交。历史导入不受限制。</p>
     <h3>逐笔对账</h3>
     <div className="biz-row">
-      <span className={d.audit_delta||d.mismatches.length?"biz-alert":""}>账本与现金差额 {fmt(d.audit_delta)} 元 {d.mismatches.map(m=>"#"+m.id).join(" ")}</span>
+      <span className={d.audit_delta||d.mismatches.length?"biz-alert":"reconciled"}>{d.audit_delta||d.mismatches.length?"请核对差额及成交记录":"账本与现金一致"} {d.mismatches.map(m=>"#"+m.id).join(" ")}</span>
       <Action run={async()=>download("资金流水-"+sid+".csv",new Blob(["\ufeff"+ledger.map(row=>row.join(",")).join("\r\n")],{type:"text/csv"}))}>导出 CSV</Action>
       <Action run={async()=>{const {Workbook}=await import("exceljs");const book=new Workbook();book.addWorksheet("资金流水").addRows(ledger);download("资金流水-"+sid+".xlsx",new Blob([await book.xlsx.writeBuffer()]));}}>导出 Excel</Action>
     </div>

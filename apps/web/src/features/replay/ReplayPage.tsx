@@ -1,65 +1,36 @@
+import { useReplayKeys } from "./useReplayKeys";
 import { createId } from "../../utils/id";
 import { apiJson as getRisk, buildApiUrl as riskUrl } from "../../api/client";
 import { undoLastTrade } from "./api";
 import { hasLegacyBalance, useAccount } from "./account";
-import { calculateReviewMetrics, reviewsThrough, sessionTrades } from "./reviewMetrics";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent, type ReactNode } from "react";
-import { createPortal } from "react-dom";
-import { ChevronDown, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, LocateFixed, CloudCog, FileDown, FileUp } from "lucide-react";
+import { reviewsThrough, sessionTrades } from "./reviewMetrics";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, LocateFixed, CloudCog, FileDown, FileUp } from "lucide-react";
 import { showError, showInfo, showSuccess } from "../../components/ToastProvider";
-import { AppSelect } from "../../components/AppSelect";
-import { AppNumberStepper } from "../../components/AppNumberStepper";
 import { AppSwitch } from "../../components/AppSwitch";
-import { clearSessionTrades, createReplaySession, createSessionTrade, createTradeReview, importSessionRecords, loadInstrumentKlines, loadReplaySessions, loadSessionTrades, loadTradeReviews, loadWatchlist, syncInstrumentKlines, updateReplaySession } from "./api";
+import { clearSessionTrades, createReplaySession, createSessionTrade, importSessionRecords, loadInstrumentKlines, loadReplaySessions, loadSessionTrades, loadTradeReviews, loadWatchlist, syncInstrumentKlines, updateReplaySession } from "./api";
 import { KLineChartPanel } from "./KLineChartPanel";
+import { HoverQuote, createCursor } from "./HoverQuote";
 import { QuoteSummary } from "./QuoteSummary";
 import { aggregateKlines, findBarIndexByDate, resolveChartReplayDate } from "./aggregateKlines";
 import { ChartToolbar } from "./ChartToolbar";
 import { defaultChartDisplaySettings } from "./chartDisplay";
-import { REPLAY_PENDING_CODE_KEY } from "../watchlist/WatchlistPage";
-import { loadInstruments, loadPreferences, loadFeeTemplates, loadFeePreferences, saveFeePreferences, resolveFeeTemplate, templateToFeeSettings, feeTemplateLabel, resolveBarPrice, replayPriceBasisLabel, toTradePriceRule, type FeeTemplate, type ReplayPriceBasis } from "../settings/api";
-import { calculateTradeFee } from "../calculators/calculations";
-import { QuickPositionControls } from "./QuickPositionControls";
+import { REPLAY_PENDING_CODE_KEY } from "../watchlist/selection";
+import { loadInstruments, loadPreferences, loadFeeTemplates, resolveFeeTemplate, templateToFeeSettings, resolveBarPrice, replayPriceBasisLabel, toTradePriceRule, type FeeTemplate, type ReplayPriceBasis } from "../settings/api";
 import { AppConfirmDialog, AppPromptDialog } from "../../components/AppDialog";
-import { TagSelect } from "../../components/TagSelect";
-import {
-  buildReplayExcelBlob,
-  buildReplayExcelFilename,
-  downloadBlob,
-  parseReplayExcelFile,
-  type ReplayExcelPayload,
-} from "./tradeExcel";
+import { buildReplayExcelBlob, buildReplayExcelFilename, downloadBlob, parseReplayExcelFile, type ReplayExcelPayload } from "./tradeExcel";
 import { ReplaySessionSwitcher } from "./ReplaySessionSwitcher";
-import {
-  buildDefaultSessionName,
-  getActiveReplaySessionId,
-  setActiveReplaySessionId,
-} from "./sessionSelection";
-import {
-  hydrateReviewTagHistoryFromReviews,
-  loadReviewTagHistory,
-  mergeReviewTagHistory,
-  saveReviewTagHistory,
-} from "./reviewTagHistory";
-
-import {
-  calculateAvailableCash,
-  calculateMaxBuyableShares,
-  calculateTradeAmount,
-  formatCurrency,
-  formatShareCount,
-  normalizeTradeQuantity,
-  SHARES_PER_LOT,
-} from "./tradeFunds";
+import { buildDefaultSessionName, getActiveReplaySessionId, setActiveReplaySessionId } from "./sessionSelection";
+import { calculateAvailableCash, calculateMaxBuyableShares, formatCurrency, normalizeTradeQuantity, SHARES_PER_LOT } from "./tradeFunds";
 import { loadMainIndicatorState, normalizeMainIndicatorState, saveMainIndicatorState, type MainIndicatorState } from "./mainIndicators";
-import {
-  loadSubIndicatorState,
-  normalizeSubIndicatorState,
-  saveSubIndicatorState,
-  setSubChartCount,
-  type SubIndicatorState,
-} from "./subIndicators";
+import { loadSubIndicatorState, normalizeSubIndicatorState, saveSubIndicatorState, setSubChartCount, type SubIndicatorState } from "./subIndicators";
 import type { ChartDisplaySettings, Instrument, IndicatorSettings, KLineBar, KlinePeriod, ReplaySession, TradeRecord, TradeReview, TradeSide } from "./types";
+import { TooltipWrap } from "./TooltipWrap";
+import { TradePanel } from "./TradePanel";
+import { PnlPanel } from "./PnlPanel";
+import { TradeHistory } from "./TradeHistory";
+import { TradeReviewPanel } from "./TradeReviewPanel";
+import { calculatePosition } from "./position";
 
 const defaultIndicators: IndicatorSettings = {
   maFast: 5,
@@ -72,11 +43,6 @@ const defaultIndicators: IndicatorSettings = {
   showMacd: true,
 };
 
-const formatNumber = (value: number) =>
-  value.toLocaleString("zh-CN", {
-    maximumFractionDigits: 2,
-    minimumFractionDigits: 2,
-  });
 
 const adjustLabel = (value: string) => ({ none: "不复权", qfq: "前复权", hfq: "后复权" })[value] ?? value;
 
@@ -88,6 +54,7 @@ export function ReplayPage() {
   const [mainIndicator, setMainIndicator] = useState<MainIndicatorState>(() => loadMainIndicatorState());
   const [subIndicators, setSubIndicators] = useState<SubIndicatorState>(() => loadSubIndicatorState());
   const [tradeSide, setTradeSide] = useState<TradeSide>("buy");
+  const [wideChart, setWideChart] = useState(false);
   const [quantity, setQuantity] = useState(SHARES_PER_LOT * 10);
   const [feeTemplates, setFeeTemplates] = useState<FeeTemplate[]>([]);
   const [selectedFeeTemplateId, setSelectedFeeTemplateId] = useState<number | null>(null);
@@ -120,7 +87,7 @@ export function ReplayPage() {
   const [viewScrollToken, setViewScrollToken] = useState(0);
   const [viewScrollDate, setViewScrollDate] = useState("");
   const [klinePeriod, setKlinePeriod] = useState<KlinePeriod>("day");
-  const [hoveredBarIndex, setHoveredBarIndex] = useState<number | null>(null);
+  const [cursor] = useState(createCursor);
   const [chartDisplay, setChartDisplay] = useState<ChartDisplaySettings>(() => ({
     ...defaultChartDisplaySettings,
     subChartCount: loadSubIndicatorState().count,
@@ -591,7 +558,7 @@ export function ReplayPage() {
     const date = chartReplayDate ?? selectedBar?.date;
     return date ? findBarIndexByDate(chartBars, date) : chartBars.length - 1;
   }, [chartBars, chartReplayDate, selectedBar?.date]);
-  const replayBars = useMemo(() => bars.slice(0, normalizedIndex + 1), [bars, normalizedIndex]);
+  const replayBars = useMemo(() => hideFuture ? visibleDailyBars : bars.slice(0, normalizedIndex + 1), [hideFuture, visibleDailyBars, bars, normalizedIndex]);
   const recordsReady = !!replaySession && loadedSessionId === replaySession.id;
   const activeTrades = useMemo(
     () => sessionTrades(trades, recordsReady ? replaySession.id : undefined),
@@ -622,6 +589,7 @@ export function ReplayPage() {
     () => calculatePosition(replayTrades, selectedBar, replayBars, sellPriceBasis),
     [replayBars, replayTrades, selectedBar, sellPriceBasis],
   );
+  const painPoint = useMemo(() => ({date:position.worstLowDate, price:position.worstLowPrice}), [position.worstLowDate,position.worstLowPrice]);
   const availableCash = account && recordsReady
     ? calculateAvailableCash(replayTrades, account.starting_cash, account.settled_cash, account.reset_offset)
     : 0;
@@ -638,11 +606,7 @@ export function ReplayPage() {
     }
   }, [maxTradeQuantity, quantity, recordsReady, account]);
 
-  // 仅在复盘日/周期/数据范围真正变化时清空，避免数组引用抖动冲掉悬停行情
-  const chartBarsRangeKey = `${chartBars.length}:${chartBars[0]?.date ?? ""}:${chartBars[chartBars.length - 1]?.date ?? ""}`;
-  useEffect(() => {
-    setHoveredBarIndex(null);
-  }, [chartReplayDate, chartBarsRangeKey, klinePeriod]);
+
 
   useEffect(() => {
     if (!replaySession || !feeTemplates.length) return;
@@ -689,16 +653,6 @@ export function ReplayPage() {
       });
   }
 
-  function updateIndicator<K extends keyof IndicatorSettings>(key: K, value: IndicatorSettings[K]) {
-    setIndicators((current) => {
-      const next = { ...current, [key]: value };
-      if (replaySession) {
-        syncReplaySession(replaySession.id, { indicatorConfig: next });
-      }
-      return next;
-    });
-  }
-
   function resetIndicators() {
     setIndicators(defaultIndicators);
     if (replaySession) {
@@ -706,20 +660,20 @@ export function ReplayPage() {
     }
   }
 
-  function updateMainIndicator(next: MainIndicatorState) {
+  const updateMainIndicator = useCallback((next: MainIndicatorState) => {
     const normalized = normalizeMainIndicatorState(next);
     setMainIndicator(normalized);
     saveMainIndicatorState(normalized);
-  }
+  }, []);
 
-  function updateSubIndicators(next: SubIndicatorState) {
+  const updateSubIndicators = useCallback((next: SubIndicatorState) => {
     const normalized = normalizeSubIndicatorState(next);
     setSubIndicators(normalized);
     saveSubIndicatorState(normalized);
     setChartDisplay((current) =>
       current.subChartCount === normalized.count ? current : { ...current, subChartCount: normalized.count },
     );
-  }
+  }, []);
 
   function updateHideFuture(checked: boolean) {
     setHideFuture(checked);
@@ -743,73 +697,7 @@ export function ReplayPage() {
     setRecenterToken((token) => token + 1);
   }
 
-  const moveReplayDateRef = useRef(moveReplayDate);
-  moveReplayDateRef.current = moveReplayDate;
-
-  useEffect(() => {
-    let holdDelayId: number | null = null;
-    let holdIntervalId: number | null = null;
-    let activeKey: "ArrowLeft" | "ArrowRight" | null = null;
-
-    function clearHold() {
-      if (holdDelayId != null) window.clearTimeout(holdDelayId);
-      if (holdIntervalId != null) window.clearInterval(holdIntervalId);
-      holdDelayId = null;
-      holdIntervalId = null;
-      activeKey = null;
-    }
-
-    function isEditableTarget(target: EventTarget | null) {
-      if (!(target instanceof HTMLElement)) return false;
-      if (target.isContentEditable) return true;
-      const tag = target.tagName;
-      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return true;
-      return Boolean(target.closest("input, textarea, select, [contenteditable='true']"));
-    }
-
-    function shouldIgnore(event: KeyboardEvent) {
-      if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return true;
-      if (isEditableTarget(event.target) || isEditableTarget(document.activeElement)) return true;
-      if (document.querySelector(".app-dialog-backdrop, [aria-modal='true']")) return true;
-      return false;
-    }
-
-    function step(key: "ArrowLeft" | "ArrowRight") {
-      moveReplayDateRef.current(key === "ArrowLeft" ? -1 : 1);
-    }
-
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
-      if (shouldIgnore(event)) return;
-      event.preventDefault();
-      // 自管长按节奏，忽略系统 key repeat，避免与 interval 叠加速移
-      if (event.repeat || activeKey === event.key) return;
-
-      activeKey = event.key;
-      step(event.key);
-      holdDelayId = window.setTimeout(() => {
-        holdIntervalId = window.setInterval(() => {
-          if (activeKey) step(activeKey);
-        }, 120);
-      }, 360);
-    };
-
-    const handleKeyUp = (event: KeyboardEvent) => {
-      if (event.key === activeKey) clearHold();
-    };
-
-    const handleWindowBlur = () => clearHold();
-
-    window.addEventListener("keydown", handleKeyDown);
-    window.addEventListener("keyup", handleKeyUp);
-    window.addEventListener("blur", handleWindowBlur);
-    return () => {
-      clearHold();
-      window.removeEventListener("keydown", handleKeyDown);
-      window.removeEventListener("keyup", handleKeyUp);
-      window.removeEventListener("blur", handleWindowBlur);
-    };
-  }, []);
+  useReplayKeys(moveReplayDate);
 
   function updateKlinePeriod(period: KlinePeriod) {
     setKlinePeriod(period);
@@ -817,26 +705,17 @@ export function ReplayPage() {
   }
 
   function updateChartDisplay<K extends keyof ChartDisplaySettings>(key: K, value: ChartDisplaySettings[K]) {
-    setChartDisplay((current) => {
-      const next = { ...current, [key]: value };
-      if (key === "showVolume") {
-        setIndicators((indicators) => {
-          const updated = { ...indicators, showVolume: value as boolean };
-          if (replaySession) {
-            syncReplaySession(replaySession.id, { indicatorConfig: updated });
-          }
-          return updated;
-        });
-      }
-      if (key === "subChartCount") {
-        setSubIndicators((currentSub) => {
-          const updated = setSubChartCount(currentSub, Number(value));
-          saveSubIndicatorState(updated);
-          return updated;
-        });
-      }
-      return next;
-    });
+    setChartDisplay((current) => ({ ...current, [key]: value }));
+    if (key === "showVolume") {
+      const updated = { ...indicators, showVolume: value as boolean };
+      setIndicators(updated);
+      if (replaySession) syncReplaySession(replaySession.id, { indicatorConfig: updated });
+    }
+    if (key === "subChartCount") {
+      const updated = setSubChartCount(subIndicators, Number(value));
+      setSubIndicators(updated);
+      saveSubIndicatorState(updated);
+    }
   }
 
   function jumpToFirstDay() {
@@ -993,8 +872,12 @@ export function ReplayPage() {
   }
 
   return (
-    <section className="replay-page">
-      <aside className="replay-sidebar">
+    <section className={wideChart ? "replay-page wide-chart" : "replay-page"}>
+      <div className="replay-jump" role="group" aria-label="快速定位">
+        {["行情","下单","记录"].map((label,i)=><button key={label} type="button"
+          onClick={()=>document.getElementById(["quotes","order","records"][i])?.scrollIntoView({block:"start"})}>{label}</button>)}
+      </div>
+      <aside className="replay-sidebar" id="records">
         <TradeHistory key={`history-${replaySession?.id}`} trades={visibleTrades}
           onUndo={canUndo ? () => setUndoOpen(true) : undefined} />
         <AppConfirmDialog open={undoOpen && canUndo} danger title="撤销上一笔交易"
@@ -1011,7 +894,7 @@ export function ReplayPage() {
         />
       </aside>
 
-      <section className="replay-center">
+      <section className="replay-center" id="quotes">
         <div className="panel chart-panel">
           {activeInstrument ? (
             <>
@@ -1030,6 +913,8 @@ export function ReplayPage() {
                 <h2>
                   {activeInstrument.code} {activeInstrument.name}
                 </h2>
+                <button type="button" className="chart-focus" aria-pressed={wideChart}
+                  onClick={()=>setWideChart(v=>!v)}>{wideChart?"显示记录":"放大图表"}</button>
                 <ReplaySessionSwitcher
                   activeSessionId={replaySession?.id ?? null}
                   creating={creatingSession}
@@ -1137,12 +1022,7 @@ export function ReplayPage() {
 
           {!loadingBars && !syncingBars && chartBars.length ? (
             <div className="chart-quote-summary">
-              <QuoteSummary
-                aria-label="光标行情"
-                barIndex={hoveredBarIndex}
-                bars={chartBars}
-                emptyHint="将鼠标移入K线查看行情"
-              />
+              <HoverQuote cursor={cursor} bars={chartBars} />
               <div aria-hidden="true" className="chart-quote-summary-divider" />
               <QuoteSummary aria-label="复盘日行情" barIndex={replaySummaryBarIndex} bars={chartBars} showHelp />
             </div>
@@ -1163,9 +1043,9 @@ export function ReplayPage() {
               mainIndicator={mainIndicator}
               onMainIndicatorChange={updateMainIndicator}
               onSubIndicatorsChange={updateSubIndicators}
-              onHoveredBarIndexChange={setHoveredBarIndex}
+              onHoveredBarIndexChange={cursor.set}
               period={klinePeriod}
-              painPoint={{ date: position.worstLowDate, price: position.worstLowPrice }}
+              painPoint={painPoint}
               avgCost={position.quantity > 0 ? position.avgCost : null}
               recenterToken={recenterToken}
               viewScrollDate={viewScrollDate}
@@ -1200,7 +1080,7 @@ export function ReplayPage() {
         </div>
       </section>
 
-      <aside className="trade-column">
+      <aside className="trade-column" id="order">
         {account && !account.initialized && hasLegacyBalance(preferences) && (
           <p className="settings-hint">发现旧账户金额，当前按数据库余额展示。请在系统设置中核对并导入。</p>
         )}
@@ -1273,682 +1153,4 @@ export function ReplayPage() {
       </aside>
     </section>
   );
-}
-
-function TooltipWrap({
-  tip,
-  children,
-  placement = "top",
-}: {
-  tip: string;
-  children: ReactNode;
-  placement?: "top" | "bottom";
-}) {
-  return (
-    <span className={["tooltip-wrap", placement === "bottom" ? "tooltip-wrap--bottom" : ""].filter(Boolean).join(" ")}>
-      {children}
-      <span aria-hidden="true" className="tooltip-bubble">
-        {tip}
-      </span>
-    </span>
-  );
-}
-
-function TradePanel({
-  disabled,
-  availableCash,
-  feeTemplates,
-  maxTradeQuantity,
-  note,
-  priceBasis,
-  quantity,
-  selectedBar,
-  selectedFeeTemplate,
-  side,
-  onFeeTemplateChange,
-  onNoteChange,
-  onQuantityChange,
-  onSideChange,
-  onSubmit,
-}: {
-  disabled: boolean;
-  availableCash: number;
-  feeTemplates: FeeTemplate[];
-  maxTradeQuantity: number;
-  note: string;
-  priceBasis: ReplayPriceBasis;
-  quantity: number;
-  selectedBar?: KLineBar;
-  selectedFeeTemplate: FeeTemplate | null;
-  side: TradeSide;
-  onFeeTemplateChange: (templateId: number) => void;
-  onNoteChange: (value: string) => void;
-  onQuantityChange: (value: number) => void;
-  onSideChange: (value: TradeSide) => void;
-  onSubmit: (quantity: number) => void;
-}) {
-  const [quantityDraft, setQuantityDraft] = useState(String(quantity));
-  const price = selectedBar ? resolveBarPrice(selectedBar, priceBasis) : 0;
-  const priceLabel = replayPriceBasisLabel(priceBasis);
-  const draftNumber = Number(quantityDraft);
-  const previewQuantity = Number.isFinite(draftNumber) ? normalizeTradeQuantity(draftNumber) : quantity;
-  const cappedPreviewQuantity = Math.min(previewQuantity, maxTradeQuantity);
-  const showAdjustHint = Number.isFinite(draftNumber) && draftNumber > 0 && draftNumber !== cappedPreviewQuantity;
-  const feeSettings = selectedFeeTemplate ? templateToFeeSettings(selectedFeeTemplate) : null;
-  const previewFee =
-    feeSettings && cappedPreviewQuantity > 0 && price > 0
-      ? Number(calculateTradeFee(side, price, cappedPreviewQuantity, feeSettings).toFixed(2))
-      : 0;
-  const previewAmount = calculateTradeAmount(side, price, cappedPreviewQuantity, previewFee);
-  const tradableLabel = side === "buy" ? "可买" : "可卖";
-  const amountToneClass = side === "buy" ? "positive" : "negative";
-  const [feeTemplateOpen, setFeeTemplateOpen] = useState(false);
-
-  function handleSubmit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (disabled) return;
-    const normalized = Math.min(normalizeTradeQuantity(Number(quantityDraft)), maxTradeQuantity);
-    onQuantityChange(normalized);
-    onSubmit(normalized);
-  }
-
-  return (
-    <form className="panel trade-panel" onSubmit={handleSubmit}>
-      <div className="section-header">
-        <h2>模拟交易</h2>
-      </div>
-      <div className="chart-period-tabs trade-side-tabs" role="tablist" aria-label="交易方向">
-        <button
-          aria-selected={side === "buy"}
-          className={`chart-period-tab${side === "buy" ? " active" : ""}`}
-          onClick={() => onSideChange("buy")}
-          role="tab"
-          type="button"
-        >
-          买入
-        </button>
-        <button
-          aria-selected={side === "sell"}
-          className={`chart-period-tab${side === "sell" ? " active" : ""}`}
-          onClick={() => onSideChange("sell")}
-          role="tab"
-          type="button"
-        >
-          卖出
-        </button>
-      </div>
-      <div className="quote-box">
-        {side === "buy" ? "买入" : "卖出"}按当日{priceLabel}：<strong>{formatNumber(price)}</strong>
-      </div>
-      <div className="input-grid two-cols trade-qty-fund-grid">
-        <div className="trade-qty-field">
-          <AppNumberStepper
-            decrementAriaLabel="减少 100 股"
-            incrementAriaLabel="增加 100 股"
-            inputMode="numeric"
-            label="数量（股）"
-            max={maxTradeQuantity > 0 ? maxTradeQuantity : 0}
-            normalizeToStep
-            onChange={(value) => onQuantityChange(value ?? 0)}
-            onDraftChange={setQuantityDraft}
-            step={SHARES_PER_LOT}
-            value={quantity}
-          />
-          <span className="trade-lot-hint">
-            {showAdjustHint ? `失焦后将调整为 ${cappedPreviewQuantity.toLocaleString("zh-CN")} 股` : null}
-          </span>
-        </div>
-        <div className="trade-fund-field">
-          <div aria-label="资金信息" className="trade-fund-info">
-            <div className="trade-fund-row">
-              <span className="trade-fund-label">资金：</span>
-              <span className="trade-fund-value">{formatCurrency(availableCash)}</span>
-            </div>
-            <div className="trade-fund-row">
-              <span className="trade-fund-label">{tradableLabel}：</span>
-              <span className="trade-fund-value">{formatShareCount(maxTradeQuantity)}</span>
-            </div>
-            <div className="trade-fund-row">
-              <span className="trade-fund-label">金额：</span>
-              <span className={`trade-fund-value ${amountToneClass}`}>{formatCurrency(previewAmount)}</span>
-            </div>
-          </div>
-        </div>
-      </div>
-      <div className="quick-position-row">
-        <QuickPositionControls
-          availableCash={availableCash}
-          feeSettings={feeSettings}
-          maxTradeQuantity={maxTradeQuantity}
-          onApplyQuantity={onQuantityChange}
-          price={price}
-          side={side}
-        />
-      </div>
-      <div className="trade-fee-template-field">
-        <button
-          aria-expanded={feeTemplateOpen}
-          className="trade-fee-template-toggle"
-          onClick={() => setFeeTemplateOpen((open) => !open)}
-          type="button"
-        >
-          <span>费率模板</span>
-          <span aria-hidden="true" className="trade-fee-template-caret">
-            {feeTemplateOpen ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
-          </span>
-        </button>
-        {feeTemplateOpen ? (
-          <AppSelect
-            className="trade-fee-template-select"
-            onChange={(value) => {
-              onFeeTemplateChange(Number(value));
-              setFeeTemplateOpen(false);
-            }}
-            options={feeTemplates.map((template) => ({
-              label: feeTemplateLabel(template),
-              value: template.id,
-            }))}
-            value={selectedFeeTemplate?.id ?? null}
-          />
-        ) : null}
-      </div>
-      <label className="full-field">
-        交易笔记
-        <textarea value={note} onChange={(event) => onNoteChange(event.target.value)} rows={4} placeholder="写下买入/卖出理由、情绪状态和事后观察" />
-      </label>
-      <button className="primary-button" disabled={disabled} type="submit">
-        记录买卖点
-      </button>
-    </form>
-  );
-}
-
-function PnlPanel({
-  position,
-  sellPriceBasis,
-}: {
-  position: ReturnType<typeof calculatePosition>;
-  sellPriceBasis: ReplayPriceBasis;
-}) {
-  const pressurePercent = Math.min(Math.max(position.pressurePercent, 0), 100);
-  const markLabel = replayPriceBasisLabel(sellPriceBasis);
-
-  return (
-    <section className="panel">
-      <div className="section-header">
-        <h2>盈亏与压力</h2>
-        <span className={position.total >= 0 ? "positive" : "negative"}>{formatNumber(position.total)}</span>
-      </div>
-      <p className="pnl-basis-hint">浮盈亏与压力按卖出成交价「{markLabel}」估值</p>
-      <div className="stat-grid">
-        <article>
-          <span>持仓</span>
-          <strong>{position.quantity.toLocaleString("zh-CN")}</strong>
-        </article>
-        <article>
-          <span>平均成本</span>
-          <strong>{position.avgCost ? formatNumber(position.avgCost) : "-"}</strong>
-        </article>
-        <article>
-          <span>已实现</span>
-          <strong className={position.realized >= 0 ? "positive" : "negative"}>{formatNumber(position.realized)}</strong>
-        </article>
-        <article>
-          <span>当前浮盈亏</span>
-          <strong className={position.floating >= 0 ? "positive" : "negative"}>{formatNumber(position.floating)}</strong>
-        </article>
-        <article>
-          <span>持仓期最大浮亏</span>
-          <strong className={position.maxFloatingLoss >= 0 ? "positive" : "negative"}>{formatNumber(position.maxFloatingLoss)}</strong>
-        </article>
-      </div>
-      <div className="pressure-block">
-        <div className="pressure-row">
-          <span>浮亏压力</span>
-          <strong>{pressurePercent.toFixed(0)}%</strong>
-        </div>
-        <div className="pressure-track">
-          <span style={{ width: `${pressurePercent}%` }} />
-        </div>
-        <p>
-          最差估值日：{position.worstLowDate ?? "-"}
-          {position.worstLowPrice ? ` / ${formatNumber(position.worstLowPrice)}` : ""}
-        </p>
-      </div>
-      <div className="pain-curve" aria-label={`持仓期间每日按${markLabel}估值的盈亏曲线`}>
-        {position.lowPnlCurve.length ? (
-          position.lowPnlCurve.map((point) => (
-            <span
-              className={point.pnl >= 0 ? "positive-bar" : "negative-bar"}
-              key={point.date}
-              style={{ height: `${Math.max(8, Math.min(100, Math.abs(point.ratio) * 100))}%` }}
-              title={`${point.date} ${formatNumber(point.pnl)}`}
-            />
-          ))
-        ) : (
-          <em>买入后会显示每日估值压力曲线</em>
-        )}
-      </div>
-    </section>
-  );
-}
-
-function TradeHistory({ trades, onUndo }: { trades: TradeRecord[]; onUndo?: () => void }) {
-  const [activeTradeId, setActiveTradeId] = useState<TradeRecord["id"] | null>(null);
-  const historyRef = useRef<HTMLDivElement | null>(null);
-  const bubbleRef = useRef<HTMLDivElement | null>(null);
-  const rowRefs = useRef<Map<TradeRecord["id"], HTMLElement>>(new Map());
-  const [bubbleStyle, setBubbleStyle] = useState<CSSProperties>({});
-  const [tailLeft, setTailLeft] = useState(28);
-  const [openUpward, setOpenUpward] = useState(false);
-
-  const orderedTrades = useMemo(() => [...trades].reverse(), [trades]);
-  const activeTrade = orderedTrades.find((trade) => trade.id === activeTradeId) ?? null;
-
-  function updateBubblePosition() {
-    if (!activeTradeId) return;
-    const row = rowRefs.current.get(activeTradeId);
-    const bubble = bubbleRef.current;
-    if (!row || !bubble) return;
-
-    const rowRect = row.getBoundingClientRect();
-    const bubbleRect = bubble.getBoundingClientRect();
-    const gap = 8;
-    const bubbleWidth = Math.min(Math.max(rowRect.width, 240), 320);
-    const spaceBelow = window.innerHeight - rowRect.bottom - gap;
-    const shouldOpenUpward = spaceBelow < bubbleRect.height + 16 && rowRect.top > bubbleRect.height + gap;
-    const left = Math.min(Math.max(12, rowRect.left), window.innerWidth - bubbleWidth - 12);
-    const top = shouldOpenUpward ? rowRect.top - gap - bubbleRect.height : rowRect.bottom + gap;
-    const tailCenter = rowRect.left + rowRect.width / 2 - left;
-
-    setOpenUpward(shouldOpenUpward);
-    setTailLeft(Math.min(Math.max(tailCenter, 22), bubbleWidth - 22));
-    setBubbleStyle({
-      position: "fixed",
-      top,
-      left,
-      width: bubbleWidth,
-      zIndex: 1100,
-    });
-  }
-
-  useLayoutEffect(() => {
-    if (!activeTradeId) return;
-    updateBubblePosition();
-    const frame = window.requestAnimationFrame(updateBubblePosition);
-    return () => window.cancelAnimationFrame(frame);
-  }, [activeTradeId, activeTrade?.note]);
-
-  useEffect(() => {
-    if (activeTradeId === null) return;
-
-    const handlePointerDown = (event: MouseEvent) => {
-      const target = event.target as Node;
-      if (historyRef.current?.contains(target) || bubbleRef.current?.contains(target)) return;
-      setActiveTradeId(null);
-    };
-
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        setActiveTradeId(null);
-      }
-    };
-
-    const handleWindowChange = () => updateBubblePosition();
-
-    document.addEventListener("mousedown", handlePointerDown);
-    document.addEventListener("keydown", handleKeyDown);
-    window.addEventListener("resize", handleWindowChange);
-    window.addEventListener("scroll", handleWindowChange, true);
-
-    return () => {
-      document.removeEventListener("mousedown", handlePointerDown);
-      document.removeEventListener("keydown", handleKeyDown);
-      window.removeEventListener("resize", handleWindowChange);
-      window.removeEventListener("scroll", handleWindowChange, true);
-    };
-  }, [activeTradeId]);
-
-  function toggleTradeNote(tradeId: TradeRecord["id"]) {
-    setActiveTradeId((current) => (current === tradeId ? null : tradeId));
-  }
-
-  const noteBubble =
-    activeTrade &&
-    createPortal(
-      <div
-        className={`trade-note-bubble floating${openUpward ? " upward" : ""}`}
-        ref={bubbleRef}
-        role="note"
-        style={{ ...bubbleStyle, ["--tail-left" as string]: `${tailLeft}px` }}
-      >
-        <p className="trade-note-bubble-title">
-          {activeTrade.side === "buy" ? "买入笔记" : "卖出笔记"} · {activeTrade.date}
-        </p>
-        <p className="trade-note-bubble-body">{activeTrade.note || "未填写笔记"}</p>
-      </div>,
-      document.body,
-    );
-
-  return (
-    <section className="panel trade-history-panel">
-      <div className="section-header">
-        <h2>交易记录</h2>
-        {onUndo && <button className="session-undo" type="button" onClick={onUndo}>撤销上一笔</button>}
-        <span>{trades.length}</span>
-      </div>
-      <div className="trade-history" ref={historyRef}>
-        {trades.length ? (
-          orderedTrades.map((trade) => {
-            const active = activeTradeId === trade.id;
-            return (
-              <article
-                aria-expanded={active}
-                className={`trade-row ${trade.side}${active ? " active" : ""}`}
-                key={trade.id}
-                onClick={() => toggleTradeNote(trade.id)}
-                onKeyDown={(event) => {
-                  if (event.key === "Enter" || event.key === " ") {
-                    event.preventDefault();
-                    toggleTradeNote(trade.id);
-                  }
-                }}
-                ref={(node) => {
-                  if (node) rowRefs.current.set(trade.id, node);
-                  else rowRefs.current.delete(trade.id);
-                }}
-                role="button"
-                tabIndex={0}
-                title="点击查看交易笔记"
-              >
-                <div className="trade-row-main">
-                  <strong>
-                    {trade.side === "buy" ? "买入" : "卖出"} {trade.date}
-                  </strong>
-                  <span>
-                    {formatNumber(trade.price)} / {trade.quantity.toLocaleString("zh-CN")} 份
-                  </span>
-                </div>
-              </article>
-            );
-          })
-        ) : (
-          <p className="empty-copy">还没有交易记录。选择复盘日后记录买入或卖出。</p>
-        )}
-      </div>
-      {noteBubble}
-    </section>
-  );
-}
-
-function TradeReviewPanel({
-  bars,
-  reviews,
-  sellPriceBasis,
-  sessionId,
-  trades,
-  onCreate,
-}: {
-  bars: KLineBar[];
-  reviews: TradeReview[];
-  sellPriceBasis: ReplayPriceBasis;
-  sessionId: number | null;
-  trades: TradeRecord[];
-  onCreate: (review: TradeReview) => void;
-}) {
-  const selectableTrades = useMemo(() => [...trades].sort((a, b) => a.index - b.index || Number(a.id) - Number(b.id)), [trades]);
-  const [startTradeId, setStartTradeId] = useState<string>("");
-  const [endTradeId, setEndTradeId] = useState<string>("");
-  const [title, setTitle] = useState("区间复盘");
-  const [tags, setTags] = useState<string[]>([]);
-  const [tagHistory, setTagHistory] = useState<string[]>(() => loadReviewTagHistory());
-  const [note, setNote] = useState("");
-
-  useEffect(() => {
-    setTagHistory(hydrateReviewTagHistoryFromReviews(reviews));
-  }, [reviews]);
-
-  useEffect(() => {
-    const available = new Set(selectableTrades.map(trade => String(trade.id)));
-    if (startTradeId && !available.has(startTradeId)) setStartTradeId("");
-    if (endTradeId && !available.has(endTradeId)) setEndTradeId("");
-  }, [selectableTrades, startTradeId, endTradeId]);
-
-  const metrics = useMemo(
-    () =>
-      calculateReviewMetrics(
-        selectableTrades,
-        bars,
-        parseNullableId(startTradeId),
-        parseNullableId(endTradeId),
-        bar => resolveBarPrice(bar, sellPriceBasis),
-      ),
-    [selectableTrades, bars, sellPriceBasis, startTradeId, endTradeId],
-  );
-
-  async function submitReview(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (!sessionId || !metrics.valid) {
-      showInfo("请选择有效的起止交易后再保存区间复盘。");
-      return;
-    }
-    if (!title.trim()) {
-      showError("请填写标题。");
-      return;
-    }
-
-    try {
-      const nextTags = tags.map((tag) => tag.trim()).filter(Boolean);
-      const review = await createTradeReview(sessionId, {
-        startTradeId: parseNullableId(startTradeId),
-        endTradeId: parseNullableId(endTradeId),
-        title: title.trim(),
-        note,
-        tags: nextTags,
-        metricsSnapshot: { ...metrics, sellPriceBasis },
-      });
-      onCreate(review);
-      setTagHistory(mergeReviewTagHistory(nextTags));
-      setNote("");
-      setTags([]);
-      showSuccess("已保存区间复盘。");
-    } catch {
-      // apiFetch 已弹出错误提示
-    }
-  }
-
-  return (
-    <section className="panel review-panel">
-      <div className="section-header">
-        <h2>区间复盘</h2>
-        <span>{reviews.length}</span>
-      </div>
-      <form onSubmit={submitReview}>
-        <div className="input-grid two-cols">
-          <label>
-            起点
-            <AppSelect
-              onChange={setStartTradeId}
-              options={[
-                { label: "自动", value: "" },
-                ...selectableTrades.map((trade) => ({
-                  label: `${trade.date} ${trade.side === "buy" ? "买入" : "卖出"}`,
-                  value: String(trade.id),
-                })),
-              ]}
-              value={startTradeId}
-            />
-          </label>
-          <label>
-            终点
-            <AppSelect
-              onChange={setEndTradeId}
-              options={[
-                { label: "自动", value: "" },
-                ...selectableTrades.map((trade) => ({
-                  label: `${trade.date} ${trade.side === "buy" ? "买入" : "卖出"}`,
-                  value: String(trade.id),
-                })),
-              ]}
-              value={endTradeId}
-            />
-          </label>
-        </div>
-        {metrics.valid && <p className="pnl-basis-hint">截至 {metrics.endDate}，按{replayPriceBasisLabel(sellPriceBasis)}估值</p>}
-        {metrics.valid ? <div className="review-metrics">
-          <article><span>期初持仓成本</span><strong>{formatNumber(metrics.openingCost)}</strong></article>
-          <article><span>期末持仓市值</span><strong>{formatNumber(metrics.closingValue)}</strong></article>
-          <article>
-            <span>投入</span>
-            <strong>{formatNumber(metrics.invested)}</strong>
-          </article>
-          <article>
-            <span>收入</span>
-            <strong>{formatNumber(metrics.proceeds)}</strong>
-          </article>
-          <article>
-            <span>盈亏</span>
-            <strong className={metrics.pnl >= 0 ? "positive" : "negative"}>{formatNumber(metrics.pnl)}</strong>
-          </article>
-          <article>
-            <span>收益率</span>
-            <strong className={metrics.pnlRate >= 0 ? "positive" : "negative"}>{formatPercent(metrics.pnlRate)}</strong>
-          </article>
-        </div> : <p className="empty-copy">请选择有效的交易区间</p>}
-        <label className="full-field">
-          标题
-          <input value={title} onChange={(event) => setTitle(event.target.value)} />
-        </label>
-        <div className="full-field">
-          <span>标签</span>
-          <TagSelect
-            allowClear
-            aria-label="区间复盘标签"
-            mode="multiple"
-            onChange={setTags}
-            onOptionsChange={(next) => {
-              saveReviewTagHistory(next);
-              setTagHistory(next);
-            }}
-            options={tagHistory}
-            placeholder="请输入或选择标签"
-            value={tags}
-          />
-        </div>
-        <label className="full-field">
-          总结笔记
-          <textarea value={note} onChange={(event) => setNote(event.target.value)} rows={4} placeholder="总结这段交易的判断、执行和情绪问题" />
-        </label>
-        <button className="primary-button" type="submit">
-          保存区间复盘
-        </button>
-      </form>
-
-      <div className="review-list">
-        {reviews.slice(0, 3).map((review) => (
-          <article key={review.id}>
-            <strong>{review.title}</strong>
-            <span>{review.tags.join(" / ") || "未标记"}</span>
-            <p>{review.note || "未填写总结"}</p>
-          </article>
-        ))}
-      </div>
-    </section>
-  );
-}
-
-function calculatePosition(
-  trades: TradeRecord[],
-  currentBar?: KLineBar,
-  replayBars: KLineBar[] = [],
-  sellPriceBasis: ReplayPriceBasis = "low",
-) {
-  const lots: Array<{ quantity: number; unitCost: number; buyIndex: number }> = [];
-  let realized = 0;
-
-  for (const trade of [...trades].sort((a, b) => a.index - b.index)) {
-    if (trade.side === "buy") {
-      lots.push({
-        quantity: trade.quantity,
-        unitCost: (trade.price * trade.quantity + trade.fee) / trade.quantity,
-        buyIndex: trade.index,
-      });
-    } else {
-      let remaining = trade.quantity;
-      let consumedCost = 0;
-      for (const lot of lots) {
-        if (remaining <= 0) break;
-        if (lot.quantity <= 0) continue;
-        const matched = Math.min(lot.quantity, remaining);
-        consumedCost += matched * lot.unitCost;
-        lot.quantity -= matched;
-        remaining -= matched;
-      }
-      const soldQuantity = trade.quantity - remaining;
-      if (soldQuantity > 0) realized += trade.price * soldQuantity - trade.fee - consumedCost;
-    }
-  }
-
-  const quantity = lots.reduce((sum, lot) => sum + lot.quantity, 0);
-  const cost = lots.reduce((sum, lot) => sum + lot.quantity * lot.unitCost, 0);
-  const avgCost = quantity > 0 ? cost / quantity : 0;
-  const markPrice = currentBar ? resolveBarPrice(currentBar, sellPriceBasis) : 0;
-  const floating = currentBar && quantity > 0 ? (markPrice - avgCost) * quantity : 0;
-  // 压力口径：按卖出成交价规则对持仓期逐日估值，取最差一日
-  const openLots = lots.filter((lot) => lot.quantity > 0);
-  const firstOpenIndex = openLots.length ? Math.min(...openLots.map((lot) => lot.buyIndex)) : -1;
-  const holdingBars = firstOpenIndex >= 0 ? replayBars.slice(firstOpenIndex) : [];
-  const markedHolding = holdingBars.map((bar) => ({
-    bar,
-    mark: resolveBarPrice(bar, sellPriceBasis),
-  }));
-  const currentMarkRow = markedHolding.find((item) => item.bar.date === currentBar?.date) ?? markedHolding[markedHolding.length - 1];
-  const floatingLow =
-    currentMarkRow && quantity > 0 ? (currentMarkRow.mark - avgCost) * quantity : floating;
-  const worstRow = markedHolding.reduce<typeof markedHolding[number] | undefined>(
-    (worst, item) => (!worst || item.mark < worst.mark ? item : worst),
-    undefined,
-  );
-  const maxFloatingLoss = worstRow && quantity > 0 ? (worstRow.mark - avgCost) * quantity : 0;
-  const lowPnlCurve = buildMarkPnlCurve(holdingBars, avgCost, quantity, sellPriceBasis);
-  const pressurePercent = cost > 0 && maxFloatingLoss < 0 ? Math.min(100, (Math.abs(maxFloatingLoss) / cost) * 100) : 0;
-
-  return {
-    quantity,
-    cost,
-    avgCost,
-    realized,
-    floating,
-    floatingLow,
-    maxFloatingLoss,
-    worstLowDate: worstRow?.bar.date,
-    worstLowPrice: worstRow?.mark,
-    pressurePercent,
-    lowPnlCurve,
-    sellPriceBasis,
-    total: realized + floating,
-  };
-}
-
-function parseNullableId(value: string) {
-  return value ? Number(value) : null;
-}
-
-function formatPercent(value: number) {
-  const prefix = value >= 0 ? "+" : "";
-  return `${prefix}${value.toFixed(2)}%`;
-}
-
-function buildMarkPnlCurve(bars: KLineBar[], avgCost: number, quantity: number, sellPriceBasis: ReplayPriceBasis) {
-  if (!bars.length || quantity <= 0 || avgCost <= 0) return [];
-
-  const points = bars.map((bar) => ({
-    date: bar.date,
-    pnl: (resolveBarPrice(bar, sellPriceBasis) - avgCost) * quantity,
-  }));
-  const maxAbs = Math.max(...points.map((point) => Math.abs(point.pnl)), 1);
-  return points.slice(-48).map((point) => ({
-    ...point,
-    ratio: point.pnl / maxAbs,
-  }));
 }

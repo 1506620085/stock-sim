@@ -1,4 +1,6 @@
+import "./stats.css";
 import { accountMetrics, useAccount } from "../replay/account";
+import { LoadState } from "../../components/LoadState";
 import { useEffect, useMemo, useState } from "react";
 import { AlertTriangle, BarChart3, ListChecks, NotebookPen, TrendingUp } from "lucide-react";
 import { FieldHelpTip } from "../../components/FieldHelpTip";
@@ -55,6 +57,8 @@ export function StatsPage() {
 
 function Overview() {
   const [summary, setSummary] = useState<StatsSummary>(emptySummary);
+  const [status,setStatus]=useState<"pending"|"ready"|"failed">("pending");
+  const [attempt,retry]=useState(0);
   const [tagDrawerOpen, setTagDrawerOpen] = useState(false);
   const [tagDetailOpen, setTagDetailOpen] = useState(true);
   const [filterTag, setFilterTag] = useState<string | null>(null);
@@ -84,17 +88,20 @@ function Overview() {
     let cancelled = false;
     loadStatsSummary(preferences.replaySellPriceBasis)
       .then((data) => {
-        if (!cancelled) setSummary(data);
+        if (!cancelled) {setSummary(data);setStatus("ready");}
       })
-      .catch(() => undefined);
+      .catch(() => {if(!cancelled)setStatus("failed");});
 
     return () => {
       cancelled = true;
     };
-  }, [preferences.replaySellPriceBasis]);
+  }, [preferences.replaySellPriceBasis,attempt]);
 
-  const { account, failed } = useAccount(true);
-  if (!account) return <p className="empty-copy">{failed ? "账户读取失败，请刷新重试" : "正在读取账户…"}</p>;
+  const { account, failed, refreshAccount } = useAccount(true);
+  if (failed || status==="failed") return <LoadState message="账户或统计数据读取失败" retry={()=>{
+    setStatus("pending"); retry(n=>n+1); void refreshAccount();
+  }}/>;
+  if (!account || status==="pending") return <LoadState message="正在读取交易统计…"/>;
   const { capitalBase, totalPnl, returnRate } = accountMetrics(account);
   const maxDrawdownRate = computeMaxDrawdownRate(capitalBase, summary.mtm_equity_curve);
 

@@ -142,3 +142,23 @@ test("Excel round trip distinguishes full backups and rejects partial and invali
   await assert.rejects(roundTrip([buy, buy]), /第 3 行.*重复/);
   await assert.rejects(roundTrip([{ ...buy, price: 0 }]), /第 2 行.*价格/);
 });
+
+const { calculatePosition } = await load("position");
+
+test("partial FIFO sales retain the second lot and its fees", () => {
+  const trades = [{ ...buy, fee: 2 }, { ...other, fee: 4 }, { ...sell, quantity: 150, fee: 3 }];
+  const result = calculatePosition(trades, bars[2], bars, "close");
+  assert.equal(result.quantity, 50);
+  assert.equal(result.cost, 1002);
+  assert.equal(result.realized, 1143);
+  assert.equal(result.worstLowDate, bars[1].date);
+  assert.deepEqual(calculatePosition([...trades, { ...sell, quantity: 50 }], bars[2], bars).lowPnlCurve, []);
+});
+
+test("the last 48 points retain the full holding period scale", () => {
+  const history = Array.from({length: 60}, (_, i) => ({ date: String(i), low: i ? 11 : 5 }));
+  const result = calculatePosition([buy], history[59], history);
+  assert.equal(result.lowPnlCurve.length, 48);
+  assert.equal(result.lowPnlCurve[0].ratio, 0.2);
+  assert.equal(result.maxFloatingLoss, -500);
+});

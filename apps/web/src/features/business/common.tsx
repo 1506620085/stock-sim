@@ -1,10 +1,11 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { apiJson, buildApiUrl } from "../../api/client";
 import { showSuccess, showError } from "../../components/ToastProvider";
+import { LoadState } from "../../components/LoadState";
 
 export function call<T>(path: string, method = "GET", body?: unknown) {
   return apiJson<T>(buildApiUrl("/api/" + path), {method, ...(body === undefined ? {} :
-    {headers: {"Content-Type":"application/json"}, body:JSON.stringify(body)})});
+    {headers: {"Content-Type":"application/json"}, body:JSON.stringify(body)})}, {silent:method==="GET"});
 }
 export function useData<T>(key: string, load: () => Promise<T>) {
   const [version, change] = useState(0);
@@ -16,7 +17,7 @@ export function useData<T>(key: string, load: () => Promise<T>) {
   }, [key,version]);
   const refresh = () => change(v=>v+1);
   const data = result?.key === key ? result.data : undefined;
-  const pending = result?.key === key && result.error ? <button onClick={refresh}>读取失败，重试</button> : <p role="status">正在读取…</p>;
+  const pending = result?.key === key && result.error ? <LoadState message="数据读取失败" retry={refresh}/> : <LoadState message="正在读取数据…"/>;
   return {data, refresh, pending};
 }
 export function Action({run, children}:{run:()=>Promise<unknown>;children:ReactNode}) {
@@ -30,8 +31,8 @@ export function Action({run, children}:{run:()=>Promise<unknown>;children:ReactN
 }
 export const fmt=(x?:number|null)=>x==null||!Number.isFinite(x)?"—":x.toFixed(2);
 export function Grid({heads,rows}:{heads:string;rows:ReactNode[][]}) {
-  if(!rows.length) return <p>暂无记录</p>;
-  return <div className="biz-grid"><table><thead><tr>{heads.split(" ").map(h=><th key={h}>{h}</th>)}</tr></thead>
+  if(!rows.length) return <LoadState empty message="暂无记录"/>;
+  return <div className="biz-grid" tabIndex={0} role="region" aria-label={heads}><table><thead><tr>{heads.split(" ").map(h=><th scope="col" key={h}>{h}</th>)}</tr></thead>
     <tbody>{rows.map((row,i)=><tr key={i}>{row.map((cell,j)=><td key={j}>{cell??"—"}</td>)}</tr>)}</tbody></table></div>;
 }
 export function download(name:string, data:Blob) {

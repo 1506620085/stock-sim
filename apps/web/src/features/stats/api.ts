@@ -51,5 +51,5 @@ export type StatsSummary = {
 
 export async function loadStatsSummary(markBasis: string = "low"): Promise<StatsSummary> {
   const params = new URLSearchParams({ mark_basis: markBasis });
-  return apiJson(`${API_BASE}/api/stats/summary?${params.toString()}`);
+  return apiJson(`${API_BASE}/api/stats/summary?${params.toString()}`, undefined, {silent:true});
 }

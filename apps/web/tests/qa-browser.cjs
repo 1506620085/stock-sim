@@ -5,7 +5,8 @@ const assert=require('node:assert/strict');
  assert.equal(process.env.STOCK_QA,'isolated');
  const browser=await chromium.launch({channel:'chrome',headless:true});
  const page=await browser.newPage({viewport:{width:1550,height:950}});
- assert.deepEqual(await (await page.request.get("http://127.0.0.1:15173/api/qa/isolated")).json(),{isolated:true});
+ const base=process.env.QA_PREVIEW?"http://127.0.0.1:14173":"http://127.0.0.1:15173";
+ assert.deepEqual(await (await page.request.get(base+"/api/qa/isolated")).json(),{isolated:true});
  page.setDefaultTimeout(4500);
  const errors=[];
  page.on('pageerror',e=>errors.push(e.message));
@@ -15,7 +16,7 @@ const assert=require('node:assert/strict');
  const visible=t=>text(t).waitFor();
  const nav=t=>page.getByRole('navigation').getByRole('button',{name:t,exact:true}).click();
  const wait=()=>page.waitForLoadState('networkidle');
- await page.goto('http://127.0.0.1:15173/watchlist');
+ await page.goto(base+'/watchlist');
  await wait();
  async function check(name,fn){
    try{await nav(name);await wait();await fn();await wait();

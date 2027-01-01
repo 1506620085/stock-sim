@@ -1,0 +1,42 @@
+.biz .biz-header,.biz-tabs,.biz-accounts,.biz-tabs button,.biz .biz-session {display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.biz .biz-header {justify-content:space-between;gap:12px;padding:12px 16px;margin-bottom:var(--space)}
+.biz-tabs button {border:0;justify-content:center;min-height:40px}
+.biz-accounts select {width:190px}
+.biz .biz-session {font-weight:600;margin-bottom:16px}
+.biz .biz-session select {font-weight:400;max-width:min(420px,100%)}
+.biz .biz-content {padding:20px}
+.biz .biz-content h3 {margin-top:22px;border-left:3px solid var(--accent);padding-left:9px;line-height:1.35}
+.biz .biz-content>h3:first-child {margin-top:0}
+.biz .biz-content details {border-top:1px solid var(--line);margin-top:14px;padding-top:4px}
+.biz .biz-content summary {margin:8px 0;font-size:14px;font-weight:600;overflow-wrap:anywhere}
+.biz .account-metrics {display:grid;grid-template-columns:repeat(4,minmax(0,1fr))}
+.biz .account-metrics>span {display:grid;gap:6px;background:#f5f8fc;color:var(--muted);font-size:13px;overflow-wrap:anywhere}
+.biz .account-metrics b {font-size:clamp(17px,1.6vw,24px);color:var(--ink)}
+.biz .account-metrics>span:first-child {background:var(--accent-soft)}
+.biz .account-metrics>span:first-child b,.reconciled {color:var(--accent)}
+.biz .account-metrics .biz-alert {background:var(--warning-soft)}
+.biz .risk-fields {display:grid;grid-template-columns:repeat(5,minmax(0,1fr)) auto;align-items:end}
+.biz .risk-fields label,.biz .account-form label {display:grid;min-width:0;gap:5px;color:var(--muted);font-size:13px}
+.biz .risk-fields input[type=number],.biz .risk-fields select,.biz .account-form input {width:100%;min-width:0;font-size:14px;color:var(--ink);height:40px}
+.biz .risk-fields button,.biz button.primary-button {background:var(--accent);color:white;min-height:40px}
+.biz .account-form {display:grid;gap:16px;margin-top:12px}
+.biz .biz-grid :is(td,th) {font-size:13px;padding:10px 14px}
+.biz .biz-grid td {white-space:normal;overflow-wrap:anywhere;min-width:84px}
+.biz .biz-grid td:first-child {min-width:120px}
+.biz .biz-grid th {background:#f1f5fa}
+.biz .biz-grid tbody tr:nth-child(even):not(:hover) {background:#f9fbfe}
+.biz .biz-grid button {white-space:nowrap}
+.biz .biz-row label {min-width:0;max-width:100%}
+@media(max-width:1100px){
+  .biz .risk-fields {grid-template-columns:repeat(3,minmax(0,1fr))}
+}
+@media(max-width:720px){
+  .biz .biz-content,.biz .biz-header {padding:12px}
+  .biz .biz-tabs,.biz .risk-fields,.biz .account-metrics {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));width:100%}
+  .biz .biz-tabs button {font-size:13px;gap:4px;padding:4px}
+  .biz .biz-accounts {width:100%}
+  .biz .biz-accounts select {flex:1;min-width:0}
+  .biz .biz-session select {width:100%}
+  .biz .account-metrics>span {padding:10px}
+  .biz .biz-row>select {min-width:0;max-width:100%}
+}

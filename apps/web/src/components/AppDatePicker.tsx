@@ -23,6 +23,7 @@ export type AppDatePickerProps = {
   minDate?: string;
   maxDate?: string;
   disabled?: boolean;
+  defaultOpen?: boolean;
   allowClear?: boolean;
   placeholder?: string;
   className?: string;
@@ -41,6 +42,7 @@ export function AppDatePicker({
   minDate,
   maxDate,
   disabled = false,
+  defaultOpen = false,
   allowClear = false,
   placeholder = "选择日期",
   className,
@@ -133,6 +135,8 @@ export function AppDatePicker({
       }}
     >
       <DatePicker
+        autoFocus={defaultOpen}
+        defaultOpen={defaultOpen}
         allowClear={allowClear}
         className={["app-date-picker", className].filter(Boolean).join(" ")}
         disabled={disabled || (Boolean(availableDates) && !availableDates?.length)}

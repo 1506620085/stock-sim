@@ -5,6 +5,7 @@ import { ToastProvider, notifyError } from "./components/ToastProvider";
 import type { ApiError } from "./api/client";
 import { isBenignBrowserError } from "./utils/browserErrors";
 import "./styles.css";
+import "./workspace.css";
 
 window.addEventListener("unhandledrejection", (event) => {
   const reason = event.reason as ApiError | undefined;

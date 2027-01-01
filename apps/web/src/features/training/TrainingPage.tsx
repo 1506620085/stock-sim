@@ -7,6 +7,7 @@ import { TrainingDesk } from "./TrainingDesk";
 import { TrainingLobby } from "./TrainingLobby";
 import type { TrainingList, TrainingOptions, TrainingRun } from "./types";
 import "./training.css";
+import { LoadState } from "../../components/LoadState";
 
 function defaults(): TrainingOptions {
   return {
@@ -123,7 +124,7 @@ export function TrainingPage() {
       ) : list ? (
         <TrainingLobby list={list} options={options} busy={busy} onChange={setOptions}
           onStart={draw} onOpen={id => open(() => loadTraining(id))} onMore={more} />
-      ) : busy ? <p className="panel tr-hint">正在读取训练进度…</p> : null}
+      ) : busy ? <LoadState message="正在读取训练进度…"/> : null}
     </section>
   );
 }

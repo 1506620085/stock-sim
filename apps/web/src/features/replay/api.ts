@@ -374,8 +374,8 @@ type WatchlistItemResponse = {
   created_at: string;
 };
 
-export async function loadWatchlist(): Promise<WatchlistItemResponse[]> {
-  return apiJson(`${API_BASE}/api/watchlist`);
+export async function loadWatchlist(silent = false): Promise<WatchlistItemResponse[]> {
+  return apiJson(`${API_BASE}/api/watchlist`, undefined, {silent});
 }
 
 export async function addWatchlistItem(instrumentId: number): Promise<WatchlistItemResponse> {

@@ -9,6 +9,7 @@ import { loadReplaySessions } from "../replay/api";
 import { formatCurrency as money } from "../replay/tradeFunds";
 import { loadInstruments, loadPreferences, replayPriceBasisLabel } from "../settings/api";
 import "./ledger.css";
+import { LoadState } from "../../components/LoadState";
 
 echarts.use([LineChart, GridComponent, TooltipComponent, DataZoomComponent, CanvasRenderer]);
 
@@ -172,8 +173,8 @@ export function SessionLedger() {
       <AppSelect searchable aria-label="对账会话" options={options} value={id} placeholder="选择复盘会话" onChange={setId} />
       <button type="button" onClick={() => reload(n => n + 1)}>刷新</button>
     </div>
-    {error ? <p>读取失败，请重新选择会话或刷新。</p> : ready && !id ? <p>暂无复盘会话。</p> :
-      ready && report && report.session_id === id ? <Details key={id} report={report} basis={replayPriceBasisLabel(basis)} /> : <p>正在读取资金流水…</p>}
+    {error ? <LoadState message="资金流水读取失败" retry={()=>reload(n=>n+1)}/> : ready && !id ? <LoadState empty message="暂无复盘会话"/> :
+      ready && report && report.session_id === id ? <Details key={id} report={report} basis={replayPriceBasisLabel(basis)} /> : <LoadState message="正在读取资金流水…"/>}
   </div>;
 }
 
@@ -194,7 +195,7 @@ export function SettlementHistory() {
   return <div className="ledger-page"><section className="panel">
     <div className="ledger-tools"><h2>历史结算凭证</h2><button onClick={() => { setPage(0); reload(n => n + 1); }}>刷新</button></div>
     <p>包含清除记录或删除会话时生成的凭证。重置账户后历史凭证仍保留，累计金额不代表当前余额。旧凭证可能仅含会话编号。</p>
-    {failed ? <p>读取失败，请刷新。</p> : !data ? <p>正在读取…</p> : !data.rows.length ? <p>暂无结算记录。</p> :
+    {failed ? <LoadState message="结算记录读取失败" retry={()=>reload(n=>n+1)}/> : !data ? <LoadState message="正在读取…"/> : !data.rows.length ? <LoadState empty message="暂无结算记录"/> :
       <div className="ledger-scroll"><table>
         <thead><tr>{["结算时间", "会话", "操作", "清除成交", "平仓数量", "平仓单价", "平仓费用", "净变动"].map(h => <th key={h}>{h}</th>)}</tr></thead>
         <tbody>{data.rows.map(row => <tr key={row.operation_id}>

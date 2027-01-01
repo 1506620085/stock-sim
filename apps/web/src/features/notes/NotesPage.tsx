@@ -1,5 +1,7 @@
+import "./notes.css";
 import { useEffect, useMemo, useState } from "react";
 import { NotebookPen, Plus, Trash2 } from "lucide-react";
+import { LoadState } from "../../components/LoadState";
 import { AppDatePicker } from "../../components/AppDatePicker";
 import { AppSelect } from "../../components/AppSelect";
 import { AppNumberStepper } from "../../components/AppNumberStepper";
@@ -161,6 +163,7 @@ function JournalPanel() {
   const [symbolNameError, setSymbolNameError] = useState("");
   const [allSymbols, setAllSymbols] = useState<string[]>([]);
   const [loading, setLoading] = useState(true);
+  const [failed,setFailed]=useState(false);
 
   const [search, setSearch] = useState("");
   const visibleEntries = useMemo(() => {
@@ -200,6 +203,7 @@ function JournalPanel() {
 
   async function refresh() {
     setLoading(true);
+    setFailed(false);
     try {
       const [nextEntries, nextRules] = await Promise.all([
         loadJournalEntries({
@@ -211,6 +215,8 @@ function JournalPanel() {
       ]);
       setEntries(nextEntries);
       setRules(nextRules);
+    } catch {
+      setFailed(true);
     } finally {
       setLoading(false);
     }
@@ -342,10 +348,11 @@ function JournalPanel() {
           </label>
         </div>
 
-        {loading ? <p className="empty-copy">加载中…</p> : null}
+        {loading && <LoadState message="正在读取笔记…"/>}
+        {failed && <LoadState message="笔记读取失败" retry={refresh}/>}
         <input type="search" aria-label="搜索实盘笔记" placeholder="搜索日期、标的、正文或标签"
           value={search} onChange={(event) => setSearch(event.target.value)} />
-        {!loading && !visibleEntries.length ? <p className="empty-copy">
+        {!failed && !loading && !visibleEntries.length ? <p className="empty-copy">
           {search.trim() || sideFilter !== "all" || tagFilter || symbolFilter
             ? "没有匹配的笔记，请调整关键词或筛选条件。" : "暂无实盘笔记，点击「新建笔记」开始记录。"}
         </p> : null}

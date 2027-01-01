@@ -1,15 +1,18 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { mainIndicatorTriggerReservePx, mainIndicatorTooltipOffsetTop, mainIndicatorTooltipTitleMarginTop, mainIndicatorTooltipTitleSize, subIndicatorTriggerReservePx } from "./chartLayout";
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { dispose, init, type Chart, type Crosshair, type KLineData } from "klinecharts";
 import { showInfo } from "../../components/ToastProvider";
-import { periodToChartSetting, findBarIndexByDate } from "./aggregateKlines";
-import { resolveDirection } from "./marketQuote";
+import { periodToChartSetting } from "./aggregateKlines";
 import { MainIndicatorSwitcher } from "./MainIndicatorSwitcher";
 import type { MainIndicatorState } from "./mainIndicators";
-import { getEnabledMaLines } from "./mainIndicators";
 import { registerCustomIndicators } from "./registerCustomIndicators";
 import { SubIndicatorSwitcherDialog, SubIndicatorTrigger } from "./SubIndicatorSwitcher";
-import { getActiveSubSlots, getSubIndicatorCalcParams, type SubIndicatorId, type SubIndicatorState } from "./subIndicators";
+import { getActiveSubSlots, type SubIndicatorState } from "./subIndicators";
 import type { ChartDisplaySettings, IndicatorSettings, KLineBar, KlinePeriod, TradeRecord } from "./types";
+import { formatChartBigNumber, avgCostLabelHoverThresholdPx, resolveChartPaneMetrics, SubPaneLayout, getChartHeight, computeSubPaneLayouts } from "./chartLayout";
+import { ReplayDayGuide, syncReplayDayOverlay, computeReplayDayGuide, updateReplayDayLabel, updateCrosshairDateLabel } from "./chartLabels";
+import { buildChartStyles, syncIndicators } from "./chartIndicators";
+import { TradeOverlayLayout, emptyTradeOverlayLayout, buildTradeOverlaySpec, computeTradeOverlayLayout, formatPercent, formatPrice } from "./chartTrades";
 
 registerCustomIndicators();
 
@@ -34,154 +37,20 @@ type Props = {
   onHoveredBarIndexChange?: (index: number | null) => void;
 };
 
-const candlePaneId = "candle_pane";
-const crosshairDateBandPaneId = "crosshair-date-band";
-const replayDayLineOverlayId = "replay-day-line";
-/** B/S 标签固定尺寸（与 CSS 保持一致） */
-const TRADE_MARKER_TAG_W = 22;
-const TRADE_MARKER_TAG_H = 18;
-/** 标签与 K 线锚点之间的固定虚线长度 */
-const TRADE_MARKER_STEM_H = 18;
-const TRADE_MARKER_STACK_GAP = 4;
-const candleUpColor = "#d83a31";
-const candleDownColor = "#15845f";
-const candleNoChangeColor = "#68736e";
-/** 指标柱/OHLC/圆点与主图一致：红涨绿跌 */
-const indicatorRiseFallColors = {
-  upColor: candleUpColor,
-  downColor: candleDownColor,
-  noChangeColor: candleNoChangeColor,
-};
-const indicatorRiseFallStyles = {
-  ohlc: { ...indicatorRiseFallColors },
-  bars: [{ ...indicatorRiseFallColors }],
-  circles: [{ ...indicatorRiseFallColors }],
-};
-const chartPaneBackground = "#ffffff";
 
-/** 成交量等大数：一律以「万」为单位（覆盖库默认 K/M/B） */
-function formatChartBigNumber(value: string | number) {
-  const numeric = Number(value);
-  if (!Number.isFinite(numeric)) return `${value}`;
-  return `${+(numeric / 10_000).toFixed(2)}万`;
-}
 
-/** 桌面默认窗格高度；短视口按比例收缩 */
-const BASE_MAIN_PANE_HEIGHT = 360;
-const BASE_MAIN_PANE_MIN_HEIGHT = 300;
-const BASE_VOLUME_PANE_HEIGHT = 118;
-const BASE_BOLL_PANE_HEIGHT = 126;
-const BASE_OSCILLATOR_PANE_HEIGHT = 126;
-const BASE_VOLUME_PANE_MIN_HEIGHT = 96;
-const BASE_OTHER_SUB_PANE_MIN_HEIGHT = 108;
-const xAxisHeight = 36;
-/** 主图与副图之间留给十字光标时间标签的高度 */
-const crosshairDateBandHeight = 28;
 const earliestBarHintMessage = "已显示最早的K线";
 const latestBarHintMessage = "已显示最新的K线";
 const chartEdgeHintCooldownMs = 1500;
 const chartEdgeDragThresholdPx = 6;
 /** 主图指标切换按钮与图例之间的间距 */
 const mainIndicatorLegendGapPx = 6;
-/** 测量前的兜底预留宽度 */
-const mainIndicatorTriggerReservePx = 76;
-/** 与 klinecharts 主图指标图例垂直度量对齐 */
-const mainIndicatorTooltipOffsetTop = 6;
-const mainIndicatorTooltipTitleMarginTop = 4;
-const mainIndicatorTooltipTitleSize = 12;
+
+
 const mainIndicatorTriggerInsetLeftPx = 4;
-/** 副图切换按钮预留，避免挡住指标图例（与主图同口径，测量前兜底） */
-const subIndicatorTriggerReservePx = 76;
 const subIndicatorTriggerInsetLeftPx = 4;
 const subIndicatorTriggerInsetTopPx = 4;
-/** 鼠标靠近平均成本线多少像素内显示标签 */
-const avgCostLabelHoverThresholdPx = 12;
-
-type ChartPaneMetrics = {
-  main: number;
-  mainMin: number;
-  volume: number;
-  boll: number;
-  oscillator: number;
-  volumeMin: number;
-  otherMin: number;
-};
-
-function resolveChartScale(viewportHeight: number) {
-  if (viewportHeight >= 900) return 1;
-  if (viewportHeight <= 640) return 0.7;
-  return 0.7 + ((viewportHeight - 640) / (900 - 640)) * 0.3;
-}
-
-function resolveChartPaneMetrics(viewportHeight: number): ChartPaneMetrics {
-  const scale = resolveChartScale(viewportHeight);
-  const scaled = (value: number, min: number) => Math.max(min, Math.round(value * scale));
-  return {
-    main: scaled(BASE_MAIN_PANE_HEIGHT, 220),
-    mainMin: scaled(BASE_MAIN_PANE_MIN_HEIGHT, 180),
-    volume: scaled(BASE_VOLUME_PANE_HEIGHT, 88),
-    boll: scaled(BASE_BOLL_PANE_HEIGHT, 96),
-    oscillator: scaled(BASE_OSCILLATOR_PANE_HEIGHT, 96),
-    volumeMin: scaled(BASE_VOLUME_PANE_MIN_HEIGHT, 72),
-    otherMin: scaled(BASE_OTHER_SUB_PANE_MIN_HEIGHT, 84),
-  };
-}
-
-function subPaneId(index: number) {
-  return `sub-pane-${index}`;
-}
-
-function subPaneHeight(id: SubIndicatorId, metrics: ChartPaneMetrics) {
-  if (id === "VOL") return metrics.volume;
-  if (id === "BOLL" || id === "ENE") return metrics.boll;
-  return metrics.oscillator;
-}
-
-function subPaneMinHeight(id: SubIndicatorId, metrics: ChartPaneMetrics) {
-  return id === "VOL" ? metrics.volumeMin : metrics.otherMin;
-}
-
-type SubPaneLayout = {
-  index: number;
-  indicatorId: SubIndicatorId;
-  left: number;
-  top: number;
-  width: number;
-  height: number;
-};
-
-type TradeOverlaySpec = {
-  markers: Array<{ trade: TradeRecord; trades: TradeRecord[]; dataIndex: number; anchorPrice: number }>;
-  regions: Array<{ id: string; startIndex: number; endIndex: number; pnlPercent: number }>;
-  avgCost?: number;
-  painPoint?: { dataIndex: number; price: number };
-};
-
-type TradeOverlayLayout = {
-  pane: { left: number; top: number; width: number; height: number } | null;
-  markers: Array<{ trade: TradeRecord; trades: TradeRecord[]; x: number; y: number; side: "buy" | "sell" }>;
-  regions: Array<{ id: string; left: number; width: number; pnlPercent: number }>;
-  avgCost: { y: number; label: string } | null;
-  painPoint: { x: number; y: number } | null;
-};
-
-/** 复盘日引导线：在 K 线实体与影线处留空，避免挡住上下影线 */
-type ReplayDayGuide = {
-  x: number;
-  segments: Array<{ top: number; height: number }>;
-};
-
-const emptyTradeOverlayLayout: TradeOverlayLayout = {
-  pane: null,
-  markers: [],
-  regions: [],
-  avgCost: null,
-  painPoint: null,
-};
-/** 影线周围额外留白（像素） */
-const replayDayGuideCandleGapPx = 6;
-
-export function KLineChartPanel({
+export const KLineChartPanel = memo(function KLineChartPanel({
   bars,
   code,
   indicators,
@@ -329,6 +198,7 @@ export function KLineChartPanel({
     applyChartScrollLimits(chart);
 
     let resizeFrame = 0;
+    let viewFrame = 0;
     let pointerStartX = 0;
     let pointerActive = false;
     let lastEdgeHintAt = 0;
@@ -406,7 +276,9 @@ export function KLineChartPanel({
     resizeObserver.observe(containerRef.current);
 
     const handleViewChange = () => {
-      window.requestAnimationFrame(() => {
+      if (viewFrame) return;
+      viewFrame = window.requestAnimationFrame(() => {
+        viewFrame = 0;
         const currentChart = chartRef.current;
         if (!currentChart) return;
         updateReplayDayLabel(currentChart, replayLabelLayerRef.current, replayDayLabelRef.current, selectedDateRef.current);
@@ -449,6 +321,7 @@ export function KLineChartPanel({
     };
 
     const syncHoveredBar = (index: number | null) => {
+      if (index === hoveredBarIndexRef.current) return;
       hoveredBarIndexRef.current = index;
       onHoveredBarIndexChangeRef.current?.(index);
       const currentChart = chartRef.current;
@@ -490,6 +363,8 @@ export function KLineChartPanel({
       chartContainer.removeEventListener("pointercancel", handlePointerEnd);
       chartWrap?.removeEventListener("pointerleave", handleChartPointerLeave);
       resizeObserver.disconnect();
+      cancelAnimationFrame(resizeFrame);
+      cancelAnimationFrame(viewFrame);
       dispose(chart);
       chartRef.current = null;
     };
@@ -508,22 +383,19 @@ export function KLineChartPanel({
     });
     chart.resetData();
     applyChartScrollLimits(chart);
-    chart.setStyles(buildChartStyles(chartDisplay, bars, legendOffsetLeft, subLegendOffsetLeft));
+  }, [chartData, code, period]);
+
+  // Rebuilding indicators also recreates panes. Keep it independent of pointer and date changes.
+  useEffect(() => {
+    const chart = chartRef.current;
+    if (!chart) return;
     syncIndicators(chart, indicators, activeSubSlots, mainIndicator, subIndicators, paneMetrics);
-    scheduleChartResize(chart);
-    scrollChartToSelectedDate(chart, selectedDate);
-    syncReplayDayOverlay(chart, selectedDate);
-    updateReplayDayLabel(chart, replayLabelLayerRef.current, replayDayLabelRef.current, selectedDate);
-    updateCrosshairDateLabel(
-      chart,
-      crosshairDateLayerRef.current,
-      crosshairDateLabelRef.current,
-      bars,
-      hoveredBarIndexRef.current,
-      period,
-    );
-    syncTradeOverlayLayout();
-  }, [chartData, code, indicators, activeSubSlots, mainIndicator, subIndicators, period, selectedDate, legendOffsetLeft, subLegendOffsetLeft, paneMetrics, chartDisplay, bars]);
+    const frame = requestAnimationFrame(() => {
+      chart.resize();
+      syncTradeOverlayLayout();
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [indicators, activeSubSlots, mainIndicator, subIndicators, paneMetrics]);
 
   useEffect(() => {
     syncTradeOverlayLayout();
@@ -540,14 +412,9 @@ export function KLineChartPanel({
     if (!chart) return;
     syncReplayDayOverlay(chart, selectedDate);
     updateReplayDayLabel(chart, replayLabelLayerRef.current, replayDayLabelRef.current, selectedDate);
-  }, [selectedDate]);
-
-  useEffect(() => {
-    const chart = chartRef.current;
-    if (!chart || !recenterToken) return;
     scrollChartToSelectedDate(chart, selectedDate);
-    updateReplayDayLabel(chart, replayLabelLayerRef.current, replayDayLabelRef.current, selectedDate);
-  }, [recenterToken, selectedDate]);
+    syncTradeOverlayLayout();
+  }, [chartData, recenterToken, selectedDate]);
 
   useEffect(() => {
     const chart = chartRef.current;
@@ -804,13 +671,7 @@ export function KLineChartPanel({
       </div>
     </div>
   );
-}
-
-function scheduleChartResize(chart: Chart) {
-  window.requestAnimationFrame(() => {
-    chart.resize();
-  });
-}
+});
 
 function applyChartScrollLimits(chart: Chart) {
   chart.setMaxOffsetLeftDistance(0);
@@ -838,838 +699,7 @@ function scrollChartToSelectedDate(chart: Chart, selectedDate?: string) {
   chart.scrollToRealTime(0);
 }
 
-function syncReplayDayOverlay(chart: Chart, _selectedDate?: string) {
-  // 复盘日改用 DOM 分段引导线（影线处留空），不再绘制贯穿 K 线的竖线
-  chart.removeOverlay({ id: replayDayLineOverlayId });
-}
-
-function computeReplayDayGuide(chart: Chart, bars: KLineBar[], selectedDate?: string): ReplayDayGuide | null {
-  if (!selectedDate || !bars.length) return null;
-
-  const dataIndex = resolveTradeBarIndex(bars, selectedDate);
-  if (dataIndex === undefined) return null;
-
-  const bar = bars[dataIndex];
-  if (!bar) return null;
-
-  const paneId = resolveCandlePaneId(chart);
-  const mainSize = chart.getSize(paneId, "main");
-  if (!mainSize || mainSize.height <= 0) return null;
-
-  const highPoint = convertChartPoint(chart, paneId, dataIndex, bar.high);
-  const lowPoint = convertChartPoint(chart, paneId, dataIndex, bar.low);
-  if (!highPoint || !lowPoint || !Number.isFinite(highPoint.y) || !Number.isFinite(lowPoint.y)) {
-    return null;
-  }
-
-  const x = highPoint.x;
-  const candleTop = Math.min(highPoint.y, lowPoint.y) - replayDayGuideCandleGapPx;
-  const candleBottom = Math.max(highPoint.y, lowPoint.y) + replayDayGuideCandleGapPx;
-  const segments: Array<{ top: number; height: number }> = [];
-
-  if (candleTop > 0) {
-    segments.push({ top: 0, height: candleTop });
-  }
-  if (candleBottom < mainSize.height) {
-    segments.push({ top: candleBottom, height: mainSize.height - candleBottom });
-  }
-
-  if (!segments.length) return null;
-  return { x, segments };
-}
-
-function updateReplayDayLabel(
-  chart: Chart,
-  labelLayer: HTMLDivElement | null,
-  label: HTMLSpanElement | null,
-  selectedDate?: string,
-) {
-  if (!labelLayer || !label) return;
-
-  if (!selectedDate) {
-    labelLayer.style.display = "none";
-    return;
-  }
-
-  const paneId = resolveCandlePaneId(chart);
-  const mainSize = chart.getSize(paneId, "main");
-  const left = getReplayDayLabelLeft(chart, selectedDate);
-  if (left === null || !mainSize) {
-    labelLayer.style.display = "none";
-    return;
-  }
-
-  labelLayer.style.display = "block";
-  labelLayer.style.left = `${mainSize.left}px`;
-  labelLayer.style.top = `${mainSize.top}px`;
-  labelLayer.style.width = `${mainSize.width}px`;
-  labelLayer.style.height = `${mainSize.height}px`;
-  // 与 B/S 一致：按 K 线位置放置，越出 pane 由 overflow 裁切，不钳制贴边常显
-  label.style.left = `${left}px`;
-  label.style.transform = "translateX(-50%)";
-}
-
-function updateCrosshairDateLabel(
-  chart: Chart,
-  labelLayer: HTMLDivElement | null,
-  label: HTMLSpanElement | null,
-  bars: KLineBar[],
-  dataIndex: number | null,
-  period: KlinePeriod,
-) {
-  if (!labelLayer || !label) return;
-
-  const dedicatedBand = resolveDedicatedDateBandRect(chart);
-  const rangeStartEl = labelLayer.querySelector<HTMLElement>("[data-role='range-start']");
-  const rangeEndEl = labelLayer.querySelector<HTMLElement>("[data-role='range-end']");
-  const bar = dataIndex !== null ? bars[dataIndex] : undefined;
-  const left = dataIndex !== null ? getBarLabelLeft(chart, dataIndex) : null;
-
-  // 有副图时：常驻白色时间条，副图整体下移，不挡指标
-  if (dedicatedBand) {
-    labelLayer.style.display = "block";
-    labelLayer.style.left = `${dedicatedBand.left}px`;
-    labelLayer.style.top = `${dedicatedBand.top}px`;
-    labelLayer.style.width = `${dedicatedBand.width}px`;
-    labelLayer.style.height = `${dedicatedBand.height}px`;
-    labelLayer.style.background = chartPaneBackground;
-
-    const yAxisWidth = chart.getSize(crosshairDateBandPaneId, "yAxis")?.width ?? 0;
-    syncVisibleRangeDateLabels(chart, bars, period, rangeStartEl, rangeEndEl, {
-      endRightInset: yAxisWidth + 8,
-    });
-
-    if (!bar || left === null) {
-      label.textContent = "";
-      label.style.visibility = "hidden";
-      return;
-    }
-
-    label.textContent = formatCrosshairBarTime(bar.date, period);
-    label.style.visibility = "visible";
-    label.style.top = "";
-    label.style.transform = "";
-
-    // 贴边时钳制在可视区内，避免最左/最右 K 线时间标签被隐藏
-    const paneWidth = dedicatedBand.width - yAxisWidth;
-    const labelHalfWidth = label.offsetWidth / 2;
-    label.style.left = `${clampLabelCenterLeft(left, paneWidth, labelHalfWidth)}px`;
-    return;
-  }
-
-  // 无副图时：仅悬停显示时间标签，贴在主图底边
-  if (rangeStartEl) rangeStartEl.style.visibility = "hidden";
-  if (rangeEndEl) rangeEndEl.style.visibility = "hidden";
-
-  if (!bar || left === null) {
-    labelLayer.style.display = "none";
-    label.textContent = "";
-    label.style.visibility = "hidden";
-    return;
-  }
-
-  const paneId = resolveCandlePaneId(chart);
-  const mainSize = chart.getSize(paneId, "main");
-  if (!mainSize) {
-    labelLayer.style.display = "none";
-    return;
-  }
-
-  labelLayer.style.display = "block";
-  labelLayer.style.left = `${mainSize.left}px`;
-  labelLayer.style.top = `${mainSize.top + mainSize.height - crosshairDateBandHeight}px`;
-  labelLayer.style.width = `${mainSize.width}px`;
-  labelLayer.style.height = `${crosshairDateBandHeight}px`;
-  labelLayer.style.background = "transparent";
-
-  label.textContent = formatCrosshairBarTime(bar.date, period);
-  label.style.visibility = "visible";
-  label.style.top = "";
-  label.style.transform = "";
-
-  const labelHalfWidth = label.offsetWidth / 2;
-  label.style.left = `${clampLabelCenterLeft(left, mainSize.width, labelHalfWidth)}px`;
-}
-
-function syncVisibleRangeDateLabels(
-  chart: Chart,
-  bars: KLineBar[],
-  period: KlinePeriod,
-  startEl: HTMLElement | null,
-  endEl: HTMLElement | null,
-  layout: { endRightInset: number },
-) {
-  if (!startEl || !endEl || !bars.length) {
-    if (startEl) startEl.style.visibility = "hidden";
-    if (endEl) endEl.style.visibility = "hidden";
-    return;
-  }
-
-  const { fromIndex, toIndex } = resolveVisibleBarIndexRange(chart, bars.length);
-  const startBar = bars[fromIndex];
-  const endBar = bars[toIndex];
-  if (!startBar || !endBar) {
-    startEl.style.visibility = "hidden";
-    endEl.style.visibility = "hidden";
-    return;
-  }
-
-  startEl.textContent = formatCrosshairBarTime(startBar.date, period);
-  startEl.style.visibility = "visible";
-  startEl.style.top = "";
-
-  endEl.textContent = formatCrosshairBarTime(endBar.date, period);
-  endEl.style.visibility = "visible";
-  endEl.style.top = "";
-  endEl.style.right = `${layout.endRightInset}px`;
-}
-
-function resolveVisibleBarIndexRange(chart: Chart, barCount: number) {
-  const range = chart.getVisibleRange();
-  const fromIndex = Math.min(barCount - 1, Math.max(0, Math.floor(range.realFrom)));
-  const toIndex = Math.min(barCount - 1, Math.max(fromIndex, Math.ceil(range.realTo) - 1));
-  return { fromIndex, toIndex };
-}
-
-function resolveDedicatedDateBandRect(chart: Chart) {
-  // 优先用整行 root（含右侧 Y 轴区域），避免时间条旁露出默认刻度
-  const rootSize = chart.getSize(crosshairDateBandPaneId, "root");
-  if (rootSize && rootSize.height > 0) {
-    return {
-      left: rootSize.left,
-      top: rootSize.top,
-      width: rootSize.width,
-      height: rootSize.height,
-    };
-  }
-
-  const bandSize = chart.getSize(crosshairDateBandPaneId, "main");
-  if (!bandSize || bandSize.height <= 0) return null;
-
-  const yAxisSize = chart.getSize(crosshairDateBandPaneId, "yAxis");
-  const width = yAxisSize ? Math.max(bandSize.width, yAxisSize.left + yAxisSize.width - bandSize.left) : bandSize.width;
-  return {
-    left: bandSize.left,
-    top: bandSize.top,
-    width,
-    height: bandSize.height,
-  };
-}
-
-function formatCrosshairBarTime(date: string, period: KlinePeriod) {
-  if (period === "year") return date.slice(0, 4);
-  if (period === "month") return date.slice(0, 7);
-  if (period === "quarter") {
-    const [year, month] = date.split("-").map(Number);
-    return `${year}-Q${Math.ceil(month / 3)}`;
-  }
-  return date;
-}
-
-/** 十字光标时间标签中心点钳制到绘图区内，贴边时贴紧左右，文案仍随 K 线更新 */
-function clampLabelCenterLeft(left: number, paneWidth: number, labelHalfWidth: number): number {
-  if (paneWidth <= 0) return left;
-  if (labelHalfWidth <= 0) {
-    return Math.min(Math.max(left, 0), paneWidth);
-  }
-  const min = labelHalfWidth;
-  const max = Math.max(min, paneWidth - labelHalfWidth);
-  return Math.min(Math.max(left, min), max);
-}
-
-function getReplayDayLabelLeft(chart: Chart, selectedDate: string): number | null {
-  const paneId = resolveCandlePaneId(chart);
-  const timestamp = new Date(`${selectedDate}T00:00:00`).getTime();
-  const dataList = chart.getDataList();
-  const dataIndex = dataList.findIndex((item) => item.timestamp === timestamp);
-  const point = dataIndex >= 0 ? { dataIndex, timestamp } : { timestamp };
-
-  const result = chart.convertToPixel(point, { paneId });
-  const coord = (Array.isArray(result) ? result[0] : result) as { x?: number };
-  if (coord.x === undefined || !Number.isFinite(coord.x)) {
-    return null;
-  }
-
-  return coord.x;
-}
-
-function getBarLabelLeft(chart: Chart, dataIndex: number): number | null {
-  const paneId = resolveCandlePaneId(chart);
-  const result = chart.convertToPixel({ dataIndex }, { paneId });
-  const coord = (Array.isArray(result) ? result[0] : result) as { x?: number };
-  if (coord.x === undefined || !Number.isFinite(coord.x)) {
-    return null;
-  }
-  return coord.x;
-}
-
-function resolveCandlePaneId(chart: Chart): string {
-  const options = chart.getPaneOptions();
-  const panes = Array.isArray(options) ? options : options ? [options] : [];
-  const matched = panes.find((pane) => pane.id === candlePaneId);
-  if (matched?.id) return matched.id;
-  const candle = panes.find((pane) => pane.id === "candle" || pane.id?.includes("candle"));
-  return candle?.id ?? candlePaneId;
-}
-
-function buildLastPriceMarkStyle(lastBar?: KLineBar, prevClose?: number) {
-  if (!lastBar || prevClose === undefined) {
-    return {
-      upColor: candleUpColor,
-      downColor: candleDownColor,
-      noChangeColor: candleNoChangeColor,
-    };
-  }
-
-  const direction = resolveDirection(lastBar.close - prevClose);
-  const markColor = direction === "up" ? candleUpColor : direction === "down" ? candleDownColor : candleNoChangeColor;
-
-  return {
-    upColor: lastBar.close >= lastBar.open ? markColor : candleUpColor,
-    downColor: lastBar.close < lastBar.open ? markColor : candleDownColor,
-    noChangeColor: markColor,
-  };
-}
-
-function buildChartStyles(
-  display: ChartDisplaySettings,
-  bars: KLineBar[] = [],
-  legendOffsetLeft = mainIndicatorTriggerReservePx,
-  subLegendOffsetLeft = subIndicatorTriggerReservePx,
-) {
-  const lastIndex = bars.length - 1;
-  const lastBar = bars[lastIndex];
-  const prevClose = bars[lastIndex - 1]?.close ?? lastBar?.open;
-
-  return {
-    candle: {
-      bar: {
-        upColor: candleUpColor,
-        downColor: candleDownColor,
-        noChangeColor: candleNoChangeColor,
-        upBorderColor: candleUpColor,
-        downBorderColor: candleDownColor,
-        noChangeBorderColor: candleNoChangeColor,
-        upWickColor: candleUpColor,
-        downWickColor: candleDownColor,
-        noChangeWickColor: candleNoChangeColor,
-      },
-      priceMark: {
-        show: true,
-        last: buildLastPriceMarkStyle(lastBar, prevClose),
-      },
-      tooltip: {
-        showRule: "none" as const,
-        // 主图叠加指标图例的起点，紧挨切换按钮右侧
-        offsetLeft: legendOffsetLeft,
-        offsetTop: mainIndicatorTooltipOffsetTop,
-        title: {
-          show: false,
-        },
-      },
-    },
-    indicator: {
-      // 与主图 K 线一致：红涨绿跌（覆盖库默认的绿涨红跌）
-      ...indicatorRiseFallStyles,
-      tooltip: {
-        // 副图指标图例起点：与主图同一套「按钮宽 + 间距」口径
-        offsetLeft: subLegendOffsetLeft,
-        title: {
-          marginLeft: 4,
-          marginTop: mainIndicatorTooltipTitleMarginTop,
-          size: mainIndicatorTooltipTitleSize,
-        },
-        legend: {
-          marginLeft: 6,
-          marginTop: mainIndicatorTooltipTitleMarginTop,
-          size: mainIndicatorTooltipTitleSize,
-        },
-      },
-    },
-    grid: {
-      horizontal: {
-        show: display.showGrid,
-        color: "#edf1ee",
-      },
-      vertical: {
-        show: display.showGrid,
-        color: "#f5f7f6",
-      },
-    },
-    crosshair: {
-      show: display.showCrosshair,
-      horizontal: { show: display.showCrosshair },
-      vertical: {
-        show: display.showCrosshair,
-        line: {
-          show: true,
-          style: "dashed" as const,
-          size: 1,
-          dashedValue: [4, 3],
-          color: "rgba(23, 32, 28, 0.45)",
-        },
-      },
-    },
-  };
-}
-
-function syncIndicators(
-  chart: Chart,
-  indicators: IndicatorSettings,
-  subSlots: SubIndicatorId[],
-  mainIndicator: MainIndicatorState,
-  subIndicators: SubIndicatorState,
-  paneMetrics: ChartPaneMetrics,
-) {
-  chart.removeIndicator();
-  chart.setPaneOptions({ id: candlePaneId, height: paneMetrics.main, minHeight: paneMetrics.mainMin });
-  createMainPaneIndicator(chart, mainIndicator);
-
-  if (subSlots.length) {
-    // 主图与副图之间插入空白窗格，专供十字光标时间，避免挡住副图指标
-    chart.createIndicator(
-      {
-        name: "DATE_BAND",
-        shortName: "",
-        styles: {
-          tooltip: { showRule: "none" },
-          lastValueMark: { show: false },
-        },
-      },
-      {
-        pane: {
-          id: crosshairDateBandPaneId,
-          height: crosshairDateBandHeight,
-          minHeight: crosshairDateBandHeight,
-          dragEnabled: false,
-        },
-        // 空白时间条不需要 Y 轴，否则右侧会出现默认刻度（如 6.0000）
-        yAxis: {
-          needWidget: false,
-          createTicks: () => [],
-        },
-      },
-    );
-  }
-
-  subSlots.forEach((id, index) => {
-    const pane = {
-      id: subPaneId(index),
-      height: subPaneHeight(id, paneMetrics),
-      minHeight: subPaneMinHeight(id, paneMetrics),
-    };
-    const calcParams = getSubIndicatorCalcParams(subIndicators.params, id);
-
-    if (id === "VOL") {
-      createChartIndicator(
-        chart,
-        {
-          name: "VOL",
-          calcParams: calcParams ?? [5, 10, 20],
-          shouldFormatBigNumber: true,
-        },
-        { pane },
-      );
-      return;
-    }
-
-    if (id === "BOLL") {
-      createChartIndicator(
-        chart,
-        {
-          name: "BOLL",
-          calcParams: calcParams ?? [indicators.maSlow, 2],
-          precision: 3,
-        },
-        { pane },
-      );
-      return;
-    }
-
-    if (id === "ENE") {
-      createChartIndicator(
-        chart,
-        {
-          name: "ENE",
-          calcParams: calcParams ?? [10, 11, 9],
-          precision: 3,
-        },
-        { pane },
-      );
-      return;
-    }
-
-    if (id === "PVT" || !calcParams) {
-      createChartIndicator(chart, id, { pane });
-      return;
-    }
-
-    createChartIndicator(chart, { name: id, calcParams }, { pane });
-  });
-}
-
-/** 创建指标时强制挂上红涨绿跌，避免沿用库默认绿涨红跌 */
-function createChartIndicator(
-  chart: Chart,
-  indicator: string | (Record<string, unknown> & { name: string }),
-  options?: Parameters<Chart["createIndicator"]>[1],
-) {
-  if (typeof indicator === "string") {
-    return chart.createIndicator({ name: indicator, styles: { ...indicatorRiseFallStyles } }, options);
-  }
-  const prevStyles = (indicator.styles ?? {}) as Record<string, unknown>;
-  return chart.createIndicator(
-    {
-      ...indicator,
-      styles: {
-        ...indicatorRiseFallStyles,
-        ...prevStyles,
-      },
-    } as Parameters<Chart["createIndicator"]>[0],
-    options,
-  );
-}
-
-function createMainPaneIndicator(chart: Chart, mainIndicator: MainIndicatorState) {
-  const { active, params } = mainIndicator;
-  if (active === "none") return;
-
-  const stackOptions = { isStack: true, pane: { id: candlePaneId } } as const;
-
-  if (active === "MA") {
-    const lines = getEnabledMaLines(params.MA);
-    if (!lines.length) return;
-    createChartIndicator(
-      chart,
-      {
-        name: "MA",
-        calcParams: lines.map((line) => line.period),
-        styles: {
-          lines: lines.map((line) => ({ color: line.color })),
-        },
-      },
-      stackOptions,
-    );
-    return;
-  }
-  if (active === "BOLL") {
-    createChartIndicator(
-      chart,
-      { name: "BOLL", calcParams: [params.BOLL.period, params.BOLL.multiplier], precision: 3 },
-      stackOptions,
-    );
-    return;
-  }
-  if (active === "BBI") {
-    createChartIndicator(chart, { name: "BBI", calcParams: [...params.BBI.periods], precision: 3 }, stackOptions);
-    return;
-  }
-  if (active === "EXPMA") {
-    createChartIndicator(chart, { name: "EXPMA", calcParams: [...params.EXPMA.periods], precision: 3 }, stackOptions);
-    return;
-  }
-  if (active === "ENE") {
-    createChartIndicator(
-      chart,
-      {
-        name: "ENE",
-        calcParams: [params.ENE.period, params.ENE.upperPercent, params.ENE.lowerPercent],
-        precision: 3,
-      },
-      stackOptions,
-    );
-    return;
-  }
-  createChartIndicator(
-    chart,
-    { name: "DKX", calcParams: [params.DKX.midPeriod, params.DKX.maPeriod], precision: 3 },
-    stackOptions,
-  );
-}
-
-function getChartHeight(subSlots: SubIndicatorId[], paneMetrics: ChartPaneMetrics) {
-  return (
-    paneMetrics.main +
-    xAxisHeight +
-    (subSlots.length ? crosshairDateBandHeight : 0) +
-    subSlots.reduce((sum, id) => sum + subPaneHeight(id, paneMetrics), 0)
-  );
-}
-
-function computeSubPaneLayouts(chart: Chart, subSlots: SubIndicatorId[]): SubPaneLayout[] {
-  return subSlots.flatMap((indicatorId, index) => {
-    const size = chart.getSize(subPaneId(index), "main");
-    if (!size) return [];
-    return [
-      {
-        index,
-        indicatorId,
-        left: size.left,
-        top: size.top,
-        width: size.width,
-        height: size.height,
-      },
-    ];
-  });
-}
 
 function round(value: number) {
   return Number(value.toFixed(2));
-}
-
-function buildTradeOverlaySpec(
-  bars: KLineBar[],
-  trades: TradeRecord[],
-  avgCost?: number | null,
-  painPoint?: { date?: string; price?: number },
-): TradeOverlaySpec {
-  if (!bars.length) {
-    return { markers: [], regions: [] };
-  }
-
-  const indexedTrades = trades
-    .map((trade) => ({ trade, index: resolveTradeBarIndex(bars, trade.date) }))
-    .filter((item): item is { trade: TradeRecord; index: number } => item.index !== undefined)
-    .sort((a, b) => a.index - b.index || Number(a.trade.id) - Number(b.trade.id));
-
-  // S 锚点取当日最高，B 锚点取当日最低；同日同向只保留一个标记
-  const markerMap = new Map<string, { trade: TradeRecord; trades: TradeRecord[]; dataIndex: number; anchorPrice: number }>();
-  for (const { trade, index } of indexedTrades) {
-    const key = `${index}:${trade.side}`;
-    const existing = markerMap.get(key);
-    if (existing) {
-      existing.trades.push(trade);
-      continue;
-    }
-    const bar = bars[index];
-    markerMap.set(key, {
-      trade,
-      trades: [trade],
-      dataIndex: index,
-      anchorPrice: trade.side === "buy" ? bar.low : bar.high,
-    });
-  }
-  const markers = [...markerMap.values()];
-
-  const regions = buildHoldingRegions(indexedTrades, bars);
-  const painIndex = painPoint?.date ? resolveTradeBarIndex(bars, painPoint.date) : undefined;
-  const resolvedAvgCost =
-    avgCost != null && Number.isFinite(avgCost) && avgCost > 0 ? avgCost : undefined;
-
-  return {
-    markers,
-    regions,
-    avgCost: resolvedAvgCost,
-    painPoint:
-      painIndex !== undefined && painPoint?.price !== undefined
-        ? { dataIndex: painIndex, price: painPoint.price }
-        : undefined,
-  };
-}
-
-function resolveTradeBarIndex(bars: KLineBar[], date: string) {
-  const exactIndex = bars.findIndex((bar) => bar.date === date);
-  if (exactIndex >= 0) return exactIndex;
-  const fallbackIndex = findBarIndexByDate(bars, date);
-  return fallbackIndex >= 0 && fallbackIndex < bars.length ? fallbackIndex : undefined;
-}
-
-function computeTradeOverlayLayout(chart: Chart, spec: TradeOverlaySpec): TradeOverlayLayout {
-  const paneId = resolveCandlePaneId(chart);
-  const mainSize = chart.getSize(paneId, "main");
-  if (!mainSize) {
-    return emptyTradeOverlayLayout;
-  }
-
-  const pane = {
-    left: mainSize.left,
-    top: mainSize.top,
-    width: mainSize.width,
-    height: mainSize.height,
-  };
-
-  const buyDays = new Set(
-    spec.markers.filter((marker) => marker.trade.side === "buy").map((marker) => marker.dataIndex),
-  );
-  const markers = spec.markers
-    .map((marker) => {
-      const point = convertChartPoint(chart, paneId, marker.dataIndex, marker.anchorPrice);
-      if (!point || !Number.isFinite(point.y)) return null;
-
-      const side = marker.trade.side;
-      // S 在 K 线上方，B 在下方；同日同向仅一个标记，不再堆叠
-      let y = side === "sell" ? point.y - TRADE_MARKER_STEM_H - TRADE_MARKER_TAG_H : point.y;
-      const maxY = Math.max(0, pane.height - TRADE_MARKER_TAG_H - TRADE_MARKER_STEM_H);
-      y = Math.min(Math.max(0, y), maxY);
-
-      return {
-        trade: marker.trade,
-        trades: marker.trades,
-        x: point.x,
-        y,
-        side,
-      };
-    })
-    .filter(
-      (item): item is { trade: TradeRecord; trades: TradeRecord[]; x: number; y: number; side: "buy" | "sell" } =>
-        item !== null,
-    );
-
-  const regions = spec.regions
-    .map((region) => {
-      const start = convertChartPoint(chart, paneId, region.startIndex);
-      const end = convertChartPoint(chart, paneId, region.endIndex);
-      if (!start || !end) return null;
-      const left = Math.min(start.x, end.x);
-      const right = Math.max(start.x, end.x);
-      const width = Math.max(right - left, 2);
-      return {
-        id: region.id,
-        left,
-        width,
-        pnlPercent: region.pnlPercent,
-      };
-    })
-    .filter((item): item is { id: string; left: number; width: number; pnlPercent: number } => item !== null);
-
-  let avgCostLayout: { y: number; label: string } | null = null;
-  if (spec.avgCost != null) {
-    // 取可见区间中点换算 y，保证与当前价格轴刻度对齐
-    const dataList = chart.getDataList();
-    const midIndex = dataList.length ? Math.floor(dataList.length / 2) : 0;
-    const point = convertChartPoint(chart, paneId, midIndex, spec.avgCost);
-    if (point && Number.isFinite(point.y)) {
-      avgCostLayout = {
-        y: Math.min(Math.max(0, point.y), pane.height),
-        label: `平均成本：${formatPrice(spec.avgCost)}`,
-      };
-    }
-  }
-
-  let painLayout: { x: number; y: number } | null = null;
-  if (spec.painPoint) {
-    const point = convertChartPoint(chart, paneId, spec.painPoint.dataIndex, spec.painPoint.price);
-    if (point) {
-      // 与同日 B 错开：有 B 时 L 下移一格
-      const hasBuy = buyDays.has(spec.painPoint.dataIndex);
-      let baseY = point.y;
-      if (hasBuy) {
-        const firstBuy = spec.markers.find(
-          (marker) => marker.dataIndex === spec.painPoint!.dataIndex && marker.trade.side === "buy",
-        );
-        const buyPoint = firstBuy
-          ? convertChartPoint(chart, paneId, firstBuy.dataIndex, firstBuy.anchorPrice)
-          : null;
-        if (buyPoint && Number.isFinite(buyPoint.y)) {
-          baseY = buyPoint.y;
-        }
-      }
-      let y = baseY + (hasBuy ? TRADE_MARKER_TAG_H + TRADE_MARKER_STACK_GAP : 0);
-      const maxY = Math.max(0, pane.height - TRADE_MARKER_TAG_H - TRADE_MARKER_STEM_H);
-      y = Math.min(Math.max(0, y), maxY);
-      painLayout = { x: point.x, y };
-    }
-  }
-
-  return { pane, markers, regions, avgCost: avgCostLayout, painPoint: painLayout };
-}
-
-function convertChartPoint(chart: Chart, paneId: string, dataIndex: number, value?: number) {
-  const dataList = chart.getDataList();
-  if (dataIndex < 0 || dataIndex >= dataList.length) return null;
-
-  const point: { dataIndex: number; timestamp: number; value?: number } = {
-    dataIndex,
-    timestamp: dataList[dataIndex].timestamp,
-  };
-  if (value !== undefined) {
-    point.value = value;
-  }
-
-  const result = chart.convertToPixel(point, { paneId });
-  const coord = (Array.isArray(result) ? result[0] : result) as { x?: number; y?: number };
-  if (coord.x === undefined || !Number.isFinite(coord.x)) {
-    return null;
-  }
-
-  return {
-    x: coord.x,
-    y: coord.y !== undefined && Number.isFinite(coord.y) ? coord.y : 0,
-  };
-}
-
-function buildHoldingRegions(indexedTrades: Array<{ trade: TradeRecord; index: number }>, bars: KLineBar[]) {
-  const lots: Array<{ trade: TradeRecord; index: number; remaining: number; unitCost: number }> = [];
-  const regions: Array<{ id: string; startIndex: number; endIndex: number; pnlPercent: number }> = [];
-
-  for (const item of indexedTrades) {
-    const { trade, index } = item;
-    if (trade.side === "buy") {
-      lots.push({
-        trade,
-        index,
-        remaining: trade.quantity,
-        unitCost: (trade.price * trade.quantity + trade.fee) / trade.quantity,
-      });
-      continue;
-    }
-
-    let remainingSell = trade.quantity;
-    for (const lot of lots) {
-      if (remainingSell <= 0) break;
-      if (lot.remaining <= 0) continue;
-
-      const matched = Math.min(lot.remaining, remainingSell);
-      regions.push(makeRegion(lot.trade, lot.index, trade, index, lot.unitCost));
-      lot.remaining -= matched;
-      remainingSell -= matched;
-    }
-  }
-
-  const lastIndex = bars.length - 1;
-  const lastLow = bars[lastIndex]?.low ?? 0;
-  for (const lot of lots) {
-    if (lot.remaining <= 0) continue;
-    const openPnlPercent = ((lastLow - lot.unitCost) / lot.unitCost) * 100;
-    regions.push(makeOpenRegion(lot.trade, lot.index, lastIndex, openPnlPercent));
-  }
-
-  return regions;
-}
-
-function makeRegion(
-  buyTrade: TradeRecord,
-  buyIndex: number,
-  sellTrade: TradeRecord,
-  sellIndex: number,
-  unitCost: number,
-) {
-  const pnlPercent = ((sellTrade.price - unitCost) / unitCost) * 100;
-  return {
-    id: `${buyTrade.id}-${sellTrade.id}`,
-    startIndex: buyIndex,
-    endIndex: sellIndex,
-    pnlPercent,
-  };
-}
-
-function makeOpenRegion(buyTrade: TradeRecord, buyIndex: number, endIndex: number, pnlPercent: number) {
-  return {
-    id: `${buyTrade.id}-open`,
-    startIndex: buyIndex,
-    endIndex,
-    pnlPercent,
-  };
-}
-
-function formatPercent(value: number) {
-  const prefix = value >= 0 ? "+" : "";
-  return `${prefix}${value.toFixed(1)}%`;
-}
-
-function formatPrice(value: number) {
-  return value.toLocaleString("zh-CN", {
-    maximumFractionDigits: 2,
-    minimumFractionDigits: 2,
-  });
 }

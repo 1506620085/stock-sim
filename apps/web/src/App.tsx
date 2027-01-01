@@ -1,17 +1,29 @@
-import { lazy, Suspense, useEffect, useMemo, useState } from "react";
-import { PanelsTopLeft } from "lucide-react";
+import { Component, lazy, Suspense, useEffect, useState, type ReactNode } from "react";
+import { Activity, BarChart3, Calculator, CandlestickChart, Dumbbell, NotebookPen, PanelsTopLeft, Settings, Star } from "lucide-react";
 import { activeAccount } from "./api/client";
-const Business = lazy(() => import("./features/business/Business"));
-import { BarChart3, Calculator, CandlestickChart, Dumbbell, NotebookPen, Settings, Star } from "lucide-react";
-import { CalculatorsPage } from "./features/calculators/CalculatorsPage";
-import { NotesPage } from "./features/notes/NotesPage";
-import { ReplayPage } from "./features/replay/ReplayPage";
-import { SettingsPage } from "./features/settings/SettingsPage";
-import { StatsPage } from "./features/stats/StatsPage";
-import { TrainingPage } from "./features/training/TrainingPage";
-import { WatchlistPage } from "./features/watchlist/WatchlistPage";
+import { LoadState } from "./components/LoadState";
 
-type PageId = "watchlist" | "replay" | "training" | "calculators" | "stats" | "notes" | "settings" | "business";
+const pages = {
+  watchlist: lazy(() => import("./features/watchlist/WatchlistPage").then(m => ({ default: m.WatchlistPage }))),
+  replay: lazy(() => import("./features/replay/ReplayPage").then(m => ({ default: m.ReplayPage }))),
+  training: lazy(() => import("./features/training/TrainingPage").then(m => ({ default: m.TrainingPage }))),
+  calculators: lazy(() => import("./features/calculators/CalculatorsPage").then(m => ({ default: m.CalculatorsPage }))),
+  stats: lazy(() => import("./features/stats/StatsPage").then(m => ({ default: m.StatsPage }))),
+  notes: lazy(() => import("./features/notes/NotesPage").then(m => ({ default: m.NotesPage }))),
+  settings: lazy(() => import("./features/settings/SettingsPage").then(m => ({ default: m.SettingsPage }))),
+  business: lazy(() => import("./features/business/Business")),
+};
+type PageId = keyof typeof pages;
+
+class RouteBoundary extends Component<{ children: ReactNode }> {
+  state = { failed: false };
+  static getDerivedStateFromError() { return {failed: true}; }
+  render() {
+    return this.state.failed ?
+      <LoadState message="页面加载失败，请检查网络后重新加载。" retry={() => location.reload()} /> :
+      this.props.children;
+  }
+}
 
 type MenuItem = {
   id: PageId;
@@ -57,7 +69,7 @@ export default function App() {
     return () => window.removeEventListener("popstate", handlePopState);
   }, []);
 
-  const activeMenu = useMemo(() => menuItems.find((item) => item.id === activePage) ?? menuItems[0], [activePage]);
+  const CurrentPage = pages[activePage];
 
   function navigate(item: MenuItem) {
     setActivePage(item.id);
@@ -67,10 +79,10 @@ export default function App() {
   }
 
   return (
-    <main className="app-shell">
+    <main className="app-shell" data-page={activePage}>
       <nav className="icon-rail" aria-label="主导航">
         <div className="brand-mark" aria-label="Stock Sim">
-          {activeAccount === "1" ? "S" : "#" + activeAccount}
+          <Activity size={24} aria-hidden="true" /><span>模拟 #{activeAccount}</span>
         </div>
         <div className="nav-items">
           {menuItems.map((item) => {
@@ -84,6 +96,7 @@ export default function App() {
                 key={item.id}
                 onClick={() => navigate(item)}
                 title={item.label}
+                data-short={item.label.replace("交易计算器","计算器").replace("自选股票","自选").replace("系统设置","设置").replace("业务中心","业务").replace("交易","")}
                 type="button"
               >
                 <Icon aria-hidden="true" size={22} strokeWidth={2} />
@@ -105,48 +118,12 @@ export default function App() {
           </header>
         ) : null}
 
-        <PageContent activePage={activeMenu.id} />
+        <RouteBoundary key={activePage}>
+          <Suspense fallback={<LoadState message={`正在加载${activeMeta.title}…`} />}>
+            <CurrentPage />
+          </Suspense>
+        </RouteBoundary>
       </section>
     </main>
-  );
-}
-
-function PageContent({ activePage }: { activePage: PageId }) {
-  if (activePage === "business") return <Suspense fallback={<p>正在加载业务中心…</p>}><Business /></Suspense>;
-  if (activePage === "watchlist") {
-    return <WatchlistPage />;
-  }
-
-  if (activePage === "replay") {
-    return <ReplayPage />;
-  }
-
-  if (activePage === "training") {
-    return <TrainingPage />;
-  }
-
-  if (activePage === "calculators") {
-    return <CalculatorsPage />;
-  }
-
-  if (activePage === "stats") {
-    return <StatsPage />;
-  }
-
-  if (activePage === "notes") {
-    return <NotesPage />;
-  }
-
-  if (activePage === "settings") {
-    return <SettingsPage />;
-  }
-
-  return (
-    <section className="panel empty-state">
-      <div>
-        <p className="eyebrow">Coming Next</p>
-        <h2>{pageMeta.training.title}</h2>
-      </div>
-    </section>
   );
 }
