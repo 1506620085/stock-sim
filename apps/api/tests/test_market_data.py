@@ -10,6 +10,15 @@ from app.services.market_data.sync import sync_daily_bars
 
 
 class EtfTests(unittest.TestCase):
+    def test_catalog_fallback_normalizes_exchange_prefix(self):
+        from app.routers.market_ops import catalog_rows
+        self.source.fund_etf_spot_em.side_effect = OSError("offline")
+        self.source.fund_etf_category_sina.return_value = pd.DataFrame([
+            {"代码":"sz159998","名称":"ETF"}, {"代码":"159998","名称":"ETF"},
+            {"代码":"sh510050","名称":"50ETF"}, {"代码":"--","名称":"invalid"}])
+        result = catalog_rows(self.source,"etf")
+        self.assertEqual([row["symbol"] for row in result], ["159998.SZ","510050.SH"])
+
     def setUp(self):
         self.source = Mock()
         self.frame = pd.DataFrame([dict(date="2025-01-06", open=10, high=12, low=9,

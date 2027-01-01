@@ -15,6 +15,31 @@ db = Depends(get_session)
 Adjust = Literal["qfq","hfq","none"]
 
 
+def catalog_rows(ak, kind):
+    def normalize(frame):
+        items = {}
+        for row in frame.to_dict("records"):
+            raw = str(row.get("code", row.get("代码", ""))).strip().lower()
+            if raw[:2] in {"sz","sh","bj"}:
+                raw = raw[2:]
+            name = str(row.get("name", row.get("名称", ""))).strip()
+            if not raw.isdigit() or len(raw)>6 or not int(raw) or name.lower() in {"","nan","none"}:
+                continue
+            symbol = _symbol_from_code(raw.zfill(6))
+            items[symbol] = dict(symbol=symbol, name=name, kind=kind)
+        return list(items.values())
+
+    if kind == "stock":
+        return normalize(ak.stock_info_a_code_name())
+    try:
+        primary = normalize(ak.fund_etf_spot_em())
+        if len(primary) >= 10:
+            return primary
+    except (OSError, RuntimeError, ValueError, KeyError, TypeError, AttributeError):
+        pass
+    return normalize(ak.fund_etf_category_sina(symbol="ETF基金"))
+
+
 def log(session, symbol, success, message, written=0):
     session.execute(text("""INSERT INTO market_sync_log(symbol,success,message,written)
          VALUES(:symbol,:ok,:msg,:n)"""),dict(symbol=symbol,ok=success,msg=message[:300],n=written))
@@ -35,13 +60,7 @@ def refresh(kind: Literal["stock","etf","calendar","benchmark"], session: Sessio
     try:
         ak = _load_akshare()
         if kind in ("stock", "etf"):
-            frame = ak.stock_info_a_code_name() if kind=="stock" else ak.fund_etf_spot_em()
-            data = []
-            for r in frame.to_dict("records"):
-                code = str(r.get("code",r.get("代码",""))).strip().zfill(6)
-                name = str(r.get("name",r.get("名称",""))).strip()
-                if code.isdigit() and code!="000000" and len(code)==6 and name:
-                    data.append(dict(symbol=_symbol_from_code(code),name=name,kind=kind))
+            data = catalog_rows(ak,kind)
             if len(data)<10:
                 raise ValueError
             session.execute(text("DELETE FROM market_catalog WHERE kind=:kind"),dict(kind=kind))

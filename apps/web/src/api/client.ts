@@ -1,6 +1,6 @@
 import { showError } from "../components/toast";
 
-export const activeAccount = sessionStorage.getItem("simulation-account") || "1";
+export const activeAccount = typeof window === "undefined" ? "1" : window.sessionStorage.getItem("simulation-account") || "1";
 
 const configuredBase = import.meta.env.VITE_API_BASE_URL?.toString().replace(/\/$/, "") ?? "";
 

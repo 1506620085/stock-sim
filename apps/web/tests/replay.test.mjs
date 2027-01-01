@@ -1,8 +1,10 @@
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { createServer } from "vite";
+import { fileURLToPath } from "node:url";
 
 const vite = await createServer({
+  root: fileURLToPath(new URL("../", import.meta.url)),
   configFile: false,
   server: { middlewareMode: true, hmr: false, watch: null },
   optimizeDeps: { noDiscovery: true },

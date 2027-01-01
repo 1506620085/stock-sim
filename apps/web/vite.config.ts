@@ -1,7 +1,8 @@
-import { defineConfig } from "vite";
+import { defineConfig, loadEnv } from "vite";
 import react from "@vitejs/plugin-react";
 
-const appRoutes = new Set(["/replay", "/calculators", "/stats", "/notes", "/settings"]);
+const appRoutes = new Set(["/watchlist", "/training", "/business", "/replay", "/calculators", "/stats", "/notes", "/settings"]);
+const target = loadEnv("development", ".", "STOCK_SIM_API").STOCK_SIM_API || "http://127.0.0.1:8000";
 
 export default defineConfig({
   plugins: [
@@ -30,7 +31,7 @@ export default defineConfig({
     port: 5173,
     proxy: {
       "/api": {
-        target: "http://127.0.0.1:8000",
+        target,
         changeOrigin: true,
       },
     },
@@ -39,7 +40,7 @@ export default defineConfig({
     port: 4173,
     proxy: {
       "/api": {
-        target: "http://127.0.0.1:8000",
+        target,
         changeOrigin: true,
       },
     },

@@ -1,9 +1,31 @@
 from functools import lru_cache
+import os
+import re
 from os import getenv
 
 from dotenv import load_dotenv
 
 load_dotenv()
+
+
+def configure_loopback_proxy():
+    """Windows may report an unqualified HTTP proxy as https:// for CONNECT requests."""
+    if os.name != "nt" or any(key.lower().endswith("_proxy") for key in os.environ):
+        return
+    import winreg
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Internet Settings") as key:
+            if not winreg.QueryValueEx(key, "ProxyEnable")[0]:
+                return
+            address = winreg.QueryValueEx(key, "ProxyServer")[0]
+    except OSError:
+        return
+    if re.fullmatch(r"(?:127\.0\.0\.1|localhost):\d{1,5}", address, re.I):
+        os.environ["HTTP_PROXY"] = os.environ["HTTPS_PROXY"] = "http://" + address
+        os.environ["NO_PROXY"] = "localhost,127.0.0.1,::1"
+
+
+configure_loopback_proxy()
 
 DEFAULT_CORS_ORIGINS = "http://127.0.0.1:5173,http://localhost:5173,http://127.0.0.1:4173,http://localhost:4173"
 
