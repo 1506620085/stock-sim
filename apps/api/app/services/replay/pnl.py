@@ -1,3 +1,4 @@
+from collections import deque
 from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
@@ -34,99 +35,66 @@ BarQuote = tuple[Decimal, Decimal, Decimal, Decimal]  # open, high, low, close
 BarsByInstrumentAdjust = Mapping[tuple[int, str], Mapping[date, BarQuote]]
 
 
-def calculate_fifo_position(trades: list[Trade]) -> PnlSummary:
-    lots: list[dict[str, Decimal]] = []
-    realized = Decimal("0")
+@dataclass
+class Lot:
+    quantity: Decimal
+    unit_cost: Decimal
+    opened: date
 
+
+def calculate_fifo(
+    trades: list[Trade], *, buy_costs: list[tuple[date, Decimal]] | None = None,
+) -> tuple[PnlSummary, list[ClosedTradePnl]]:
+    """One ordered pass for position, realized P&L and per-sale details."""
+    lots: deque[Lot] = deque()
+    closed = []
+    running_cost = Decimal(0)
     for trade in sorted(trades, key=lambda item: (item.trade_date, item.id or 0, item.created_at)):
         quantity = Decimal(trade.quantity)
         price = Decimal(trade.price)
         fee = Decimal(trade.fee)
-
         if trade.side == "buy":
-            unit_cost = (price * quantity + fee) / quantity
-            lots.append({"quantity": quantity, "unit_cost": unit_cost})
+            amount = price * quantity + fee
+            lots.append(Lot(quantity, amount / quantity, trade.trade_date))
+            if buy_costs is not None:
+                running_cost += amount
+                buy_costs.append((trade.trade_date, running_cost))
             continue
 
         remaining = quantity
-        sell_proceeds = price * quantity - fee
-        consumed_cost = Decimal("0")
-
-        for lot in lots:
-            if remaining <= 0:
-                break
-            if lot["quantity"] <= 0:
-                continue
-            matched = min(lot["quantity"], remaining)
-            consumed_cost += matched * lot["unit_cost"]
-            lot["quantity"] -= matched
+        consumed = share_days = Decimal(0)
+        while remaining > 0 and lots:
+            lot = lots[0]
+            matched = min(lot.quantity, remaining)
+            consumed += matched * lot.unit_cost
+            share_days += matched * (trade.trade_date - lot.opened).days
+            lot.quantity -= matched
             remaining -= matched
+            if not lot.quantity:
+                lots.popleft()
+        if buy_costs is not None:
+            running_cost = running_cost - consumed if lots else Decimal(0)
+        sold = quantity - remaining
+        if sold > 0:
+            closed.append(ClosedTradePnl(trade.trade_date, sold * price - fee - consumed,
+                                         consumed, trade.id, sold, share_days))
 
-        # Historical records may contain unmatched sells. Never count their proceeds.
-        if remaining < quantity:
-            realized += sell_proceeds - remaining * price - consumed_cost
-
-    quantity = sum((lot["quantity"] for lot in lots), Decimal("0"))
-    cost = sum((lot["quantity"] * lot["unit_cost"] for lot in lots), Decimal("0"))
-    avg_cost = cost / quantity if quantity > 0 else Decimal("0")
-    return PnlSummary(quantity=quantity, cost=cost, avg_cost=avg_cost, realized=realized)
+    quantity = sum((lot.quantity for lot in lots), Decimal(0))
+    cost = sum((lot.quantity * lot.unit_cost for lot in lots), Decimal(0))
+    realized = sum((item.pnl for item in closed), Decimal(0))
+    return PnlSummary(quantity, cost, cost / quantity if quantity else Decimal(0), realized), closed
 
 
-def calculate_closed_trade_pnls(trades: list[Trade]) -> list[Decimal]:
-    """按 FIFO 返回每笔卖出的已实现盈亏（一笔卖出 = 一次平仓样本）。"""
-    return [item.pnl for item in calculate_closed_trade_details(trades)]
+def calculate_fifo_position(trades: list[Trade]) -> PnlSummary:
+    return calculate_fifo(trades)[0]
 
 
 def calculate_closed_trade_details(trades: list[Trade]) -> list[ClosedTradePnl]:
-    """按 FIFO 返回每笔卖出的已实现盈亏与对应成本。"""
-    lots: list[dict[str, Decimal]] = []
-    opened: list[date] = []
-    closed: list[ClosedTradePnl] = []
+    return calculate_fifo(trades)[1]
 
-    for trade in sorted(trades, key=lambda item: (item.trade_date, item.id or 0, item.created_at)):
-        quantity = Decimal(trade.quantity)
-        price = Decimal(trade.price)
-        fee = Decimal(trade.fee)
 
-        if trade.side == "buy":
-            unit_cost = (price * quantity + fee) / quantity
-            lots.append({"quantity": quantity, "unit_cost": unit_cost})
-            opened.append(trade.trade_date)
-            continue
-
-        remaining = quantity
-        sell_proceeds = price * quantity - fee
-        consumed_cost = Decimal("0")
-        matched_total = Decimal("0")
-        share_days = Decimal("0")
-
-        for lot, opened_on in zip(lots, opened):
-            if remaining <= 0:
-                break
-            if lot["quantity"] <= 0:
-                continue
-            matched = min(lot["quantity"], remaining)
-            consumed_cost += matched * lot["unit_cost"]
-            lot["quantity"] -= matched
-            remaining -= matched
-            matched_total += matched
-            share_days += matched * (trade.trade_date - opened_on).days
-
-        # 无对应买入可匹配时不计入平仓样本
-        if matched_total <= 0:
-            continue
-        closed.append(
-            ClosedTradePnl(
-                trade_date=trade.trade_date,
-                pnl=sell_proceeds - remaining * price - consumed_cost,
-                cost=consumed_cost,
-                trade_id=trade.id,
-                matched=matched_total,
-                share_days=share_days,
-            )
-        )
-
-    return closed
+def calculate_closed_trade_pnls(trades: list[Trade]) -> list[Decimal]:
+    return [item.pnl for item in calculate_closed_trade_details(trades)]
 
 
 def resolve_mark_price(bar: BarQuote, basis: str) -> Decimal:
@@ -185,7 +153,8 @@ def calculate_mtm_equity_curve(
         return []
 
     cash = Decimal("0")
-    lots_by_session: dict[int, list[dict[str, Decimal]]] = {}
+    lots_by_session: dict[int, deque[Lot]] = {}
+    quantities: dict[int, Decimal] = {}
     key_by_session: dict[int, tuple[int, str]] = {}
     last_mark_by_session: dict[int, Decimal] = {}
     curve: list[float] = []
@@ -197,29 +166,31 @@ def calculate_mtm_equity_curve(
             quantity = Decimal(trade.quantity)
             price = Decimal(trade.price)
             fee = Decimal(trade.fee)
-            lots = lots_by_session.setdefault(trade.session_id, [])
+            lots = lots_by_session.setdefault(trade.session_id, deque())
+            held = quantities.get(trade.session_id, Decimal(0))
 
             if trade.side == "buy":
                 cash -= price * quantity + fee
                 unit_cost = (price * quantity + fee) / quantity
-                lots.append({"quantity": quantity, "unit_cost": unit_cost})
+                lots.append(Lot(quantity, unit_cost, day))
+                quantities[trade.session_id] = held + quantity
                 continue
 
             remaining = quantity
-            for lot in lots:
-                if remaining <= 0:
-                    break
-                if lot["quantity"] <= 0:
-                    continue
-                matched = min(lot["quantity"], remaining)
-                lot["quantity"] -= matched
+            while remaining > 0 and lots:
+                lot = lots[0]
+                matched = min(lot.quantity, remaining)
+                lot.quantity -= matched
                 remaining -= matched
+                if not lot.quantity:
+                    lots.popleft()
+            quantities[trade.session_id] = held - (quantity - remaining)
             if remaining < quantity:
                 cash += price * (quantity - remaining) - fee
 
         market_value = Decimal("0")
         for session_id, lots in lots_by_session.items():
-            open_qty = sum((lot["quantity"] for lot in lots if lot["quantity"] > 0), Decimal("0"))
+            open_qty = quantities[session_id]
             if open_qty <= 0:
                 continue
             key = key_by_session[session_id]
@@ -230,7 +201,7 @@ def calculate_mtm_equity_curve(
             else:
                 mark = last_mark_by_session.get(session_id)
             if mark is None:
-                cost = sum((lot["quantity"] * lot["unit_cost"] for lot in lots if lot["quantity"] > 0), Decimal("0"))
+                cost = sum((lot.quantity * lot.unit_cost for lot in lots), Decimal("0"))
                 mark = cost / open_qty if open_qty > 0 else Decimal("0")
             market_value += open_qty * mark
 

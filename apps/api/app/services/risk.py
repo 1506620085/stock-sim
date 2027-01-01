@@ -2,7 +2,7 @@ from decimal import Decimal
 from fastapi import HTTPException
 from sqlalchemy import text
 
-from app.services.replay.pnl import calculate_fifo_position
+from app.services.replay.pnl import calculate_fifo
 
 
 def enforce(session, trade, timeline, account):
@@ -14,10 +14,11 @@ def enforce(session, trade, timeline, account):
         base = account.starting_cash + account.settled_cash + account.reset_offset
         if plan["max_position"]:
             limit = base * plan["max_position"] / Decimal(100)
-            for i,t in enumerate(timeline):
-                if t.side=="buy" and t.trade_date>=trade.trade_date:
-                    if calculate_fifo_position(timeline[:i+1]).cost > limit:
-                        raise HTTPException(409, "本单会使当前或后续持仓成本超过仓位上限，请减少数量。")
+            # A backdated order can breach the cap on a later buy, even if flat at the end.
+            buy_costs = []
+            calculate_fifo(timeline, buy_costs=buy_costs)
+            if any(cost > limit for day, cost in buy_costs if day >= trade.trade_date):
+                raise HTTPException(409, "本单会使当前或后续持仓成本超过仓位上限，请减少数量。")
         stop = plan["stop"]
         if stop and trade.price <= stop:
             raise HTTPException(409, "买入价已触及止损线，请核对交易计划。")

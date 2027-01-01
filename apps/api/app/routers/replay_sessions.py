@@ -50,7 +50,7 @@ def get_replay_session(session_id: int, session: Session = Depends(get_session))
 
 @router.patch("/{session_id}", response_model=ReplaySessionRead)
 def update_replay_session(session_id: int, payload: ReplaySessionUpdate, session: Session = Depends(get_session)) -> ReplaySession:
-    replay_session = session.get(ReplaySession, session_id)
+    replay_session = session.get(ReplaySession, session_id, with_for_update=True)
     if not replay_session:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Replay session not found")
 

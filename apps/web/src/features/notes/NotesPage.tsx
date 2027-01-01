@@ -11,6 +11,7 @@ import {
   createJournalEntry,
   deleteJournalEntry,
   loadJournalEntries,
+  loadJournalCatalog,
   loadJournalPeriodSummary,
   loadTradingRules,
   updateJournalEntry,
@@ -154,6 +155,8 @@ export function NotesPage() {
   );
 }
 
+const pageSize = 25;
+
 function JournalPanel() {
   const [entries, setEntries] = useState<JournalEntry[]>([]);
   const [rules, setRules] = useState<TradingRule[]>([]);
@@ -170,22 +173,11 @@ function JournalPanel() {
   const [failed,setFailed]=useState(false);
 
   const [search, setSearch] = useState("");
-  const visibleEntries = useMemo(() => {
-    const words = search.normalize("NFKC").trim().toLowerCase().split(/\s+/).filter(Boolean);
-    if (!words.length) return entries;
-    return entries.filter((entry) => {
-      const text = [entry.entryDate, entry.symbolName, entry.symbolCode, entry.reason,
-        entry.planNote, entry.emotionNote, entry.resultNote, ...entry.tags]
-        .join(" ").normalize("NFKC").toLowerCase();
-      return words.every((word) => text.includes(word));
-    });
-  }, [entries, search]);
-
-  const allTags = useMemo(() => {
-    const set = new Set<string>();
-    entries.forEach((entry) => entry.tags.forEach((tag) => set.add(tag)));
-    return Array.from(set).sort();
-  }, [entries]);
+  const [catalogFailed, setCatalogFailed] = useState(false);
+  const [allTags, setAllTags] = useState<string[]>([]);
+  const [page, setPage] = useState(0);
+  const [revision, reload] = useState(0);
+  const visibleEntries = entries.slice(0, pageSize);
 
   const symbolOptions = useMemo(
     () => [{ label: "全部标的", value: "", emphasis: true }, ...allSymbols.map((name) => ({ label: name, value: name }))],
@@ -197,42 +189,43 @@ function JournalPanel() {
     [rules],
   );
 
-  async function refreshSymbolCatalog() {
-    const items = await loadJournalEntries();
-    const names = Array.from(
-      new Set(items.map((entry) => (entry.symbolName ?? "").trim()).filter(Boolean)),
-    ).sort((left, right) => left.localeCompare(right, "zh-CN"));
-    setAllSymbols(names);
+  function refresh() {
+    setPage(0);
+    reload(value => value + 1);
   }
 
-  async function refresh() {
+  useEffect(() => {
+    let active = true;
+    setCatalogFailed(false);
+    Promise.all([loadJournalCatalog(), loadTradingRules()]).then(([catalog, nextRules]) => {
+      if (!active) return;
+      setAllSymbols(catalog.symbols.sort((a, b) => a.localeCompare(b, "zh-CN")));
+      setAllTags(catalog.tags);
+      setRules(nextRules);
+    }).catch(() => { if (active) setCatalogFailed(true); });
+    return () => { active = false; };
+  }, [revision]);
+
+  useEffect(() => {
+    let active = true;
     setLoading(true);
     setFailed(false);
-    try {
-      const [nextEntries, nextRules] = await Promise.all([
-        loadJournalEntries({
-          side: sideFilter === "all" ? undefined : sideFilter,
-          tag: tagFilter || undefined,
-          symbol: symbolFilter || undefined,
-        }),
-        loadTradingRules(),
-      ]);
-      setEntries(nextEntries);
-      setRules(nextRules);
-    } catch {
-      setFailed(true);
-    } finally {
-      setLoading(false);
-    }
-  }
-
-  useEffect(() => {
-    void refreshSymbolCatalog();
-  }, []);
-
-  useEffect(() => {
-    void refresh();
-  }, [sideFilter, tagFilter, symbolFilter]);
+    setEntries([]);
+    const timer = window.setTimeout(() => {
+      loadJournalEntries({
+        offset: page * pageSize,
+        limit: pageSize + 1,
+        search: search.trim(),
+        side: sideFilter === "all" ? undefined : sideFilter,
+        tag: tagFilter || undefined,
+        symbol: symbolFilter || undefined,
+      }).then(items => {
+        if (active) setEntries(items);
+      }).catch(() => { if (active) setFailed(true); })
+        .finally(() => { if (active) setLoading(false); });
+    }, search ? 200 : 0);
+    return () => { active = false; window.clearTimeout(timer); };
+  }, [page, sideFilter, tagFilter, symbolFilter, search, revision]);
 
   function openNew() {
     setViewEntry(null);
@@ -294,13 +287,13 @@ function JournalPanel() {
       showSuccess("笔记已创建");
     }
     setModal(null);
-    await Promise.all([refresh(), refreshSymbolCatalog()]);
+    refresh();
   }
 
   async function handleDelete(id: number) {
     await deleteJournalEntry(id);
     showSuccess("笔记已删除");
-    await Promise.all([refresh(), refreshSymbolCatalog()]);
+    refresh();
   }
 
   function toggleRule(ruleId: number) {
@@ -326,7 +319,7 @@ function JournalPanel() {
           <label>
             方向
             <AppSelect
-              onChange={setSideFilter}
+              onChange={value => { setPage(0); setSideFilter(value); }}
               options={[{ label: "全部", value: "all" }, ...sideOptions]}
               value={sideFilter}
             />
@@ -334,7 +327,7 @@ function JournalPanel() {
           <label>
             标签
             <AppSelect
-              onChange={setTagFilter}
+              onChange={value => { setPage(0); setTagFilter(value); }}
               options={[{ label: "全部标签", value: "", emphasis: true }, ...allTags.map((tag) => ({ label: tag, value: tag }))]}
               value={tagFilter}
             />
@@ -343,7 +336,7 @@ function JournalPanel() {
             标的
             <AppSelect
               allowQueryValue
-              onChange={setSymbolFilter}
+              onChange={value => { setPage(0); setSymbolFilter(value); }}
               options={symbolOptions}
               placeholder="搜索或选择标的"
               searchable
@@ -353,17 +346,24 @@ function JournalPanel() {
         </div>
 
         {loading && <LoadState message="正在读取笔记…"/>}
-        {failed && <LoadState message="笔记读取失败" retry={refresh}/>}
+        {(failed || catalogFailed) && <LoadState message="笔记读取失败" retry={refresh}/>}
         <input type="search" aria-label="搜索实盘笔记" placeholder="搜索日期、标的、正文或标签"
-          value={search} onChange={(event) => setSearch(event.target.value)} />
+          value={search} maxLength={256} onChange={(event) => { setPage(0); setSearch(event.target.value); }} />
         {!failed && !loading && !visibleEntries.length ? <p className="empty-copy">
           {search.trim() || sideFilter !== "all" || tagFilter || symbolFilter
             ? "没有匹配的笔记，请调整关键词或筛选条件。" : "暂无实盘笔记，点击「新建笔记」开始记录。"}
         </p> : null}
 
+        {(page > 0 || entries.length > pageSize) && (
+          <nav aria-label="笔记分页" className="section-header">
+            <button className="text-button" disabled={loading || !page} onClick={() => setPage(page - 1)}>上一页</button>
+            <span>第 {page + 1} 页</span>
+            <button className="text-button" disabled={loading || entries.length <= pageSize} onClick={() => setPage(page + 1)}>下一页</button>
+          </nav>
+        )}
         <div className="notes-card-list">
           {visibleEntries.map((entry) => (
-            <article className="notes-card" key={entry.id}>
+            <article className="notes-card" data-entry-id={entry.id} key={entry.id}>
               <div className="notes-card-head">
                 <div>
                   <strong>

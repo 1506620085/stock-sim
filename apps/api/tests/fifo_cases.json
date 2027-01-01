@@ -1,0 +1,105 @@
+[
+  {
+    "label": "same-day id ordering and partial sale",
+    "rows": [
+      [
+        3,
+        "sell",
+        150,
+        21,
+        3
+      ],
+      [
+        2,
+        "buy",
+        100,
+        20,
+        4
+      ],
+      [
+        1,
+        "buy",
+        100,
+        10,
+        2
+      ]
+    ],
+    "expected": [
+      50,
+      1002,
+      1143
+    ]
+  },
+  {
+    "label": "four decimal shares fully sold",
+    "rows": [
+      [
+        1,
+        "buy",
+        0.3,
+        10,
+        0
+      ],
+      [
+        2,
+        "sell",
+        0.1,
+        11,
+        0
+      ],
+      [
+        3,
+        "sell",
+        0.2,
+        12,
+        0
+      ]
+    ],
+    "expected": [
+      0,
+      0,
+      0.5
+    ]
+  },
+  {
+    "label": "legacy oversell excludes unmatched proceeds",
+    "rows": [
+      [
+        1,
+        "buy",
+        10,
+        3,
+        1
+      ],
+      [
+        2,
+        "sell",
+        15,
+        5,
+        2
+      ]
+    ],
+    "expected": [
+      0,
+      0,
+      17
+    ]
+  },
+  {
+    "label": "unmatched sale earns nothing",
+    "rows": [
+      [
+        1,
+        "sell",
+        3,
+        20,
+        1
+      ]
+    ],
+    "expected": [
+      0,
+      0,
+      0
+    ]
+  }
+]

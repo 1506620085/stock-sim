@@ -1,7 +1,9 @@
 from collections import Counter
 from datetime import date, datetime, timezone
+from unicodedata import normalize
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
+from sqlalchemy import or_, text
 from sqlmodel import Session, col, select
 
 from app.core.database import get_session
@@ -161,6 +163,9 @@ def to_journal_read(entry: JournalEntry) -> JournalEntryRead:
 
 @router.get("/journal-entries", response_model=list[JournalEntryRead])
 def list_journal_entries(
+    offset: int = Query(0, ge=0),
+    limit: int | None = Query(None, ge=1, le=500),
+    search: str = Query("", max_length=256),
     side: str | None = Query(default=None),
     tag: str | None = Query(default=None),
     symbol: str | None = Query(default=None),
@@ -168,21 +173,39 @@ def list_journal_entries(
     session: Session = Depends(get_session),
 ) -> list[JournalEntryRead]:
     statement = select(JournalEntry).order_by(JournalEntry.entry_date.desc(), JournalEntry.id.desc())
-    entries = list(session.exec(statement).all())
     if side:
-        entries = [item for item in entries if item.side == side]
+        statement = statement.where(JournalEntry.side == side)
     if tag:
-        entries = [item for item in entries if tag in (item.tags or [])]
+        statement = statement.where(col(JournalEntry.tags).contains([tag]))
     if emotion_score is not None:
-        entries = [item for item in entries if item.emotion_score == emotion_score]
-    if symbol:
-        keyword = symbol.strip().lower()
-        entries = [
-            item
-            for item in entries
-            if (item.symbol_code or "").lower().find(keyword) >= 0 or (item.symbol_name or "").lower().find(keyword) >= 0
-        ]
-    return [to_journal_read(item) for item in entries]
+        statement = statement.where(JournalEntry.emotion_score == emotion_score)
+    if symbol and symbol.strip():
+        keyword = symbol.strip()
+        statement = statement.where(or_(
+            col(JournalEntry.symbol_code).icontains(keyword, autoescape=True),
+            col(JournalEntry.symbol_name).icontains(keyword, autoescape=True),
+        ))
+    words = normalize("NFKC", search).lower().split()
+    if words:
+        # strpos keeps percent and underscore literal. Search the whole filtered set before paging.
+        statement = statement.where(text("""
+            NOT EXISTS (
+                SELECT FROM unnest(CAST(:words AS text[])) AS q(word)
+                WHERE strpos(lower(normalize(concat_ws(' ', to_char(entry_date,'YYYY-MM-DD'),
+                    symbol_name, symbol_code, reason, plan_note, emotion_note, result_note,
+                    array_to_string(ARRAY(SELECT jsonb_array_elements_text(tags)), ' ')), NFKC)),
+                    q.word) = 0
+            )
+        """).bindparams(words=words))
+    return [to_journal_read(item) for item in session.exec(statement.offset(offset).limit(limit))]
+
+
+@router.get("/journal-catalog")
+def journal_catalog(session: Session = Depends(get_session)) -> dict:
+    symbols = session.exec(select(JournalEntry.symbol_name).distinct()).all()
+    tags = session.execute(text("SELECT DISTINCT jsonb_array_elements_text(tags) FROM journal_entries"))
+    return {"symbols": sorted({name.strip() for name in symbols if name and name.strip()}),
+            "tags": sorted(row[0] for row in tags if row[0])}
 
 
 @router.post("/journal-entries", response_model=JournalEntryRead, status_code=status.HTTP_201_CREATED)

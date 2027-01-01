@@ -138,16 +138,40 @@ function toRulePayload(input: TradingRuleInput) {
   };
 }
 
+export async function loadJournalCatalog(): Promise<{ symbols: string[]; tags: string[] }> {
+  if (!USE_JOURNAL_MOCK) return apiJson(buildApiUrl("/api/notes/journal-catalog"));
+  const entries = await mockLoadJournalEntries();
+  return {
+    symbols: [...new Set(entries.map(e => e.symbolName?.trim() || "").filter(Boolean))],
+    tags: [...new Set(entries.flatMap(e => e.tags))].sort(),
+  };
+}
+
 export async function loadJournalEntries(filters?: {
+  offset?: number;
+  limit?: number;
+  search?: string;
   side?: string;
   tag?: string;
   symbol?: string;
   emotionScore?: number;
 }): Promise<JournalEntry[]> {
-  if (USE_JOURNAL_MOCK) return mockLoadJournalEntries(filters);
+  if (USE_JOURNAL_MOCK) {
+    const words = (filters?.search ?? "").normalize("NFKC").toLowerCase().split(/\s+/).filter(Boolean);
+    const rows = (await mockLoadJournalEntries(filters)).filter(entry => {
+      const text = [entry.entryDate, entry.symbolName, entry.symbolCode, entry.reason, entry.planNote,
+        entry.emotionNote, entry.resultNote, ...entry.tags].join(" ").normalize("NFKC").toLowerCase();
+      return words.every(word => text.includes(word));
+    });
+    const offset = filters?.offset ?? 0;
+    return rows.slice(offset, filters?.limit ? offset + filters.limit : undefined);
+  }
 
   const items = await apiJson<JournalEntryItem[]>(
     buildApiUrl("/api/notes/journal-entries", {
+      offset: filters?.offset?.toString(),
+      limit: filters?.limit?.toString(),
+      search: filters?.search,
       side: filters?.side,
       tag: filters?.tag,
       symbol: filters?.symbol,

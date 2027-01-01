@@ -1,17 +1,18 @@
-from collections import Counter, defaultdict
+from collections import Counter, OrderedDict, defaultdict
 from datetime import date
 from decimal import Decimal
+from functools import lru_cache
+from threading import Lock
 from typing import Any
 
 from fastapi import APIRouter, Depends, Query
 from sqlmodel import Session, col, select
 
-from app.core.database import get_session
+from app.core.database import get_snapshot_session
 from app.models import Instrument, JournalEntry, KlineDaily, ReplaySession, Trade, TradeReview
 from app.schemas import StatsSummaryRead
 from app.services.replay.pnl import (
-    calculate_closed_trade_details,
-    calculate_fifo_position,
+    calculate_fifo,
     calculate_mtm_equity_curve,
 )
 
@@ -20,17 +21,57 @@ router = APIRouter(prefix="/api/stats", tags=["stats"])
 MARK_BASIS_OPTIONS = frozenset({"high", "low", "open", "close", "mid"})
 
 
+# The same PostgreSQL snapshot sees the same committed rows, including external
+# writes. A different snapshot can still reuse unchanged sessions' FIFO results.
+_cache: OrderedDict[tuple, StatsSummaryRead] = OrderedDict()
+_cache_lock = Lock()
+_build_locks = [Lock() for _ in range(16)]
+
+
+@lru_cache(maxsize=32)
+def _session_fifo(rows: tuple):
+    return calculate_fifo(rows)
+
+
 @router.get("/summary", response_model=StatsSummaryRead)
 def get_stats_summary(
-    session: Session = Depends(get_session),
+    session: Session = Depends(get_snapshot_session),
     mark_basis: str = Query(default="low", description="持仓盯市估值口径，默认与卖出成交价一致用最低价"),
 ) -> StatsSummaryRead:
     basis = mark_basis if mark_basis in MARK_BASIS_OPTIONS else "low"
+    snapshot = session.info.get("snapshot")
+    if snapshot is None:
+        return build_summary(session, basis)
+    key = (session.get_bind(), session.info["account_id"], basis, snapshot)
+    with _build_locks[hash(key) % len(_build_locks)]:
+        with _cache_lock:
+            if key in _cache:
+                _cache.move_to_end(key)
+                return _cache[key]
+        result = build_summary(session, basis)
+        if len(result.tag_stats) <= 2000 and len(result.mtm_equity_curve) <= 10000:
+            with _cache_lock:
+                _cache[key] = result
+                if len(_cache) > 16:
+                    _cache.popitem(last=False)
+        return result
+
+
+def build_summary(session: Session, basis: str) -> StatsSummaryRead:
     replay_sessions = list(session.exec(select(ReplaySession).order_by(ReplaySession.updated_at.desc())).all())
-    trades = list(session.exec(select(Trade).order_by(Trade.trade_date, Trade.id)).all())
+    trades = list(session.exec(select(
+        Trade.id, Trade.session_id, Trade.instrument_id, Trade.trade_date, Trade.created_at,
+        Trade.side, Trade.price, Trade.quantity, Trade.fee,
+    ).order_by(Trade.trade_date, Trade.id)).all())
     reviews = list(session.exec(select(TradeReview).order_by(TradeReview.created_at.desc())).all())
-    instruments = list(session.exec(select(Instrument)).all())
-    journal_entries = list(session.exec(select(JournalEntry).order_by(JournalEntry.entry_date.desc(), JournalEntry.id.desc())).all())
+    instruments = list(session.exec(select(Instrument.id, Instrument.code, Instrument.name).where(
+        col(Instrument.id).in_({item.instrument_id for item in replay_sessions})
+    )).all())
+    recent_entries = session.exec(select(JournalEntry).order_by(
+        JournalEntry.entry_date.desc(), JournalEntry.id.desc()).limit(5)).all()
+    journal_entries = session.exec(select(
+        JournalEntry.tags, JournalEntry.rule_ids, JournalEntry.emotion_score,
+    ).order_by(JournalEntry.entry_date.desc(), JournalEntry.id.desc())).all()
 
     trades_by_session: dict[int, list[Trade]] = defaultdict(list)
     for trade in trades:
@@ -41,12 +82,12 @@ def get_stats_summary(
     instruments_by_id = {item.id: item for item in instruments if item.id is not None}
 
     # 已实现总额仍按会话汇总；胜率/盈亏比按每笔平仓（卖出）样本
-    session_pnls = [calculate_fifo_position(items).realized for items in trades_by_session.values()]
-    realized_pnl = sum(session_pnls, Decimal("0"))
-
+    realized_pnl = Decimal(0)
     closed_details = []
     for items in trades_by_session.values():
-        closed_details.extend(calculate_closed_trade_details(items))
+        position, details = _session_fifo(tuple(items)) if len(items) <= 4096 else calculate_fifo(items)
+        realized_pnl += position.realized
+        closed_details.extend(details)
     closed_details.sort(key=lambda item: item.trade_date)
 
     closed_pnls = [item.pnl for item in closed_details]
@@ -112,7 +153,7 @@ def get_stats_summary(
                 "emotion_score": entry.emotion_score,
                 "tags": entry.tags or [],
             }
-            for entry in journal_entries[:5]
+            for entry in recent_entries
         ],
         operation_count=len(closed_details),
         trade_day_span=trade_day_span,
@@ -142,12 +183,13 @@ def load_bars_for_mtm(
 
     rows = list(
         session.exec(
-            select(KlineDaily)
+            select(KlineDaily.instrument_id, KlineDaily.adjust_type, KlineDaily.trade_date,
+                   KlineDaily.open, KlineDaily.high, KlineDaily.low, KlineDaily.close)
             .where(col(KlineDaily.instrument_id).in_(instrument_ids))
             .where(col(KlineDaily.adjust_type).in_(adjust_types))
             .where(KlineDaily.trade_date >= first_day)
             .where(KlineDaily.trade_date <= last_day)
-            .order_by(KlineDaily.trade_date, KlineDaily.source_updated_at)
+            .order_by(KlineDaily.trade_date, KlineDaily.source_updated_at, KlineDaily.id)
         ).all()
     )
 
@@ -194,10 +236,7 @@ def build_tag_stats(
 
         replay_session = sessions_by_id.get(review.session_id)
         instrument = instruments_by_id.get(replay_session.instrument_id) if replay_session else None
-        session_trades = sorted(
-            trades_by_session.get(review.session_id, []),
-            key=lambda item: (item.trade_date, item.id or 0),
-        )
+        session_trades = trades_by_session.get(review.session_id, [])
         start_trade = trades_by_id.get(review.start_trade_id) if review.start_trade_id else None
         end_trade = trades_by_id.get(review.end_trade_id) if review.end_trade_id else None
         if start_trade is None and session_trades:

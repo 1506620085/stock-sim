@@ -1,5 +1,6 @@
 import { resolveBarPrice, type ReplayPriceBasis } from "../settings/api";
 import type { KLineBar, TradeRecord } from "./types";
+import { fifoPosition } from "./fifo";
 
 export function calculatePosition(
   trades: TradeRecord[],
@@ -7,40 +8,11 @@ export function calculatePosition(
   replayBars: KLineBar[] = [],
   sellPriceBasis: ReplayPriceBasis = "low",
 ) {
-  const lots: Array<{ quantity: number; unitCost: number; buyIndex: number }> = [];
-  let head = 0;
-  let realized = 0;
-
-  for (const trade of [...trades].sort((a, b) => a.index - b.index)) {
-    if (trade.side === "buy") {
-      lots.push({
-        quantity: trade.quantity,
-        unitCost: (trade.price * trade.quantity + trade.fee) / trade.quantity,
-        buyIndex: trade.index,
-      });
-    } else {
-      let remaining = trade.quantity;
-      let consumedCost = 0;
-      while (remaining > 0 && head < lots.length) {
-        const lot = lots[head];
-        const matched = Math.min(lot.quantity, remaining);
-        consumedCost += matched * lot.unitCost;
-        lot.quantity -= matched;
-        remaining -= matched;
-        if (lot.quantity <= 0) head++;
-      }
-      const soldQuantity = trade.quantity - remaining;
-      if (soldQuantity > 0) realized += trade.price * soldQuantity - trade.fee - consumedCost;
-    }
-  }
-
-  const quantity = lots.reduce((sum, lot) => sum + lot.quantity, 0);
-  const cost = lots.reduce((sum, lot) => sum + lot.quantity * lot.unitCost, 0);
-  const avgCost = quantity > 0 ? cost / quantity : 0;
+  const { quantity, cost, avgCost, realized, firstOpen } = fifoPosition(trades);
   const markPrice = currentBar ? resolveBarPrice(currentBar, sellPriceBasis) : 0;
   const floating = currentBar && quantity > 0 ? (markPrice - avgCost) * quantity : 0;
   // 压力口径：按卖出成交价规则对持仓期逐日估值，取最差一日
-  const firstOpenIndex = lots[head]?.buyIndex ?? replayBars.length;
+  const firstOpenIndex = firstOpen ?? replayBars.length;
   let worstRow: { bar: KLineBar; mark: number } | undefined;
   let currentMark: number | undefined;
   let lastMark: number | undefined;

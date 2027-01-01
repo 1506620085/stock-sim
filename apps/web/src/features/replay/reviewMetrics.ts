@@ -1,3 +1,4 @@
+import { FifoBook, orderedTrades } from "./fifo";
 import type { KLineBar, TradeRecord, TradeReview } from "./types";
 
 export function sessionTrades(trades: TradeRecord[], sessionId?: number) {
@@ -24,38 +25,17 @@ export function calculateReviewMetrics(
   endId: number | null,
   mark: (bar: KLineBar) => number,
 ) {
-  const ordered = [...trades].sort((a, b) => a.date.localeCompare(b.date) || Number(a.id) - Number(b.id));
+  const ordered = orderedTrades(trades);
   const start = startId == null ? 0 : ordered.findIndex(t => Number(t.id) === startId);
   const end = endId == null ? ordered.length - 1 : ordered.findIndex(t => Number(t.id) === endId);
   const endIndex = endId == null ? bars.length - 1 : ordered[end]?.index;
   let valid = start >= 0 && end >= start && !!bars[endIndex];
-  const lots: { quantity: number; unit: number }[] = [];
-  let quantity = 0, cost = 0, invested = 0, proceeds = 0, fee = 0, maxFloatingLoss = 0;
-
-  function apply(t: TradeRecord) {
-    const amount = t.quantity * t.price;
-    if (t.side === "buy") {
-      lots.push({ quantity: t.quantity, unit: (amount + t.fee) / t.quantity });
-      cost += amount + t.fee;
-      quantity += t.quantity;
-    } else {
-      let remaining = t.quantity;
-      while (remaining > 0 && lots.length) {
-        const lot = lots[0];
-        const matched = Math.min(remaining, lot.quantity);
-        cost -= matched * lot.unit;
-        quantity -= matched;
-        lot.quantity -= matched;
-        remaining -= matched;
-        if (!lot.quantity) lots.shift();
-      }
-      if (remaining > 0) valid = false;
-      if (!lots.length) cost = 0;
-    }
+  const book = new FifoBook();
+  let invested = 0, proceeds = 0, fee = 0, maxFloatingLoss = 0;
+  for (let i = 0; i < start; i++) {
+    if (!book.apply(ordered[i])) valid = false;
   }
-
-  for (let i = 0; i < start; i++) apply(ordered[i]);
-  const openingCost = cost;
+  const openingCost = book.cost;
   let cursor = start;
   if (valid) {
     for (let i = ordered[start].index; i <= endIndex; i++) {
@@ -64,14 +44,14 @@ export function calculateReviewMetrics(
         if (t.side === "buy") invested += t.price * t.quantity + t.fee;
         else proceeds += t.price * t.quantity - t.fee;
         fee += t.fee;
-        apply(t);
+        if (!book.apply(t)) valid = false;
       }
       if (!bars[i]) { valid = false; break; }
-      maxFloatingLoss = Math.min(maxFloatingLoss, mark(bars[i]) * quantity - cost);
+      maxFloatingLoss = Math.min(maxFloatingLoss, mark(bars[i]) * book.quantity - book.cost);
     }
     valid = valid && cursor === end + 1;
   }
-  const closingValue = valid ? quantity * mark(bars[endIndex]) : 0;
+  const closingValue = valid ? book.quantity * mark(bars[endIndex]) : 0;
   const basis = openingCost + invested;
   const pnl = valid ? proceeds + closingValue - basis : 0;
   return {

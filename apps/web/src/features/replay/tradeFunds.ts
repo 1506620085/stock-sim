@@ -1,3 +1,4 @@
+import { fifoPosition } from "./fifo";
 import { calculateTradeFee, type FeeSettings } from "../calculators/calculations";
 import type { TradeRecord } from "./types";
 
@@ -17,7 +18,7 @@ export function calculateAvailableCash(
 }
 
 /** 按会话 FIFO 计算未平仓持仓成本（含买入费用摊入） */
-export function calculateOpenPositionBookCost(trades: TradeRecord[]) {
+function accountPositions(trades: TradeRecord[]) {
   const groups = new Map<string, TradeRecord[]>();
   for (const trade of trades) {
     const key = trade.sessionId != null ? `session:${trade.sessionId}` : `instrument:${trade.instrumentId ?? trade.code}`;
@@ -26,33 +27,11 @@ export function calculateOpenPositionBookCost(trades: TradeRecord[]) {
     else groups.set(key, [trade]);
   }
 
-  let totalCost = 0;
-  for (const group of groups.values()) {
-    const lots: { quantity: number; unitCost: number }[] = [];
-    const ordered = [...group].sort((a, b) => {
-      if (a.date !== b.date) return a.date < b.date ? -1 : 1;
-      return Number(a.id) - Number(b.id);
-    });
-    for (const trade of ordered) {
-      if (trade.side === "buy") {
-        lots.push({
-          quantity: trade.quantity,
-          unitCost: (trade.price * trade.quantity + trade.fee) / trade.quantity,
-        });
-        continue;
-      }
-      let remaining = trade.quantity;
-      for (const lot of lots) {
-        if (remaining <= 0) break;
-        if (lot.quantity <= 0) continue;
-        const matched = Math.min(lot.quantity, remaining);
-        lot.quantity -= matched;
-        remaining -= matched;
-      }
-    }
-    totalCost += lots.reduce((sum, lot) => sum + lot.quantity * lot.unitCost, 0);
-  }
-  return totalCost;
+  return Array.from(groups.values(), fifoPosition);
+}
+
+export function calculateOpenPositionBookCost(trades: TradeRecord[]) {
+  return accountPositions(trades).reduce((sum, position) => sum + position.cost, 0);
 }
 
 /** 现有资产：可用资金 + 持仓账面成本（含结算调整与重置校准） */
@@ -62,10 +41,8 @@ export function calculateAccountEquity(
   settledCashAdjustment = 0,
   equityResetOffset = 0,
 ) {
-  return (
-    calculateAvailableCash(trades, startingCash, settledCashAdjustment, equityResetOffset) +
-    calculateOpenPositionBookCost(trades)
-  );
+  return startingCash + settledCashAdjustment + equityResetOffset +
+    accountPositions(trades).reduce((sum, position) => sum + position.realized, 0);
 }
 
 export function normalizeTradeQuantity(raw: number) {

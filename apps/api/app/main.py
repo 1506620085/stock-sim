@@ -1,3 +1,8 @@
+import logging
+from time import perf_counter
+from uuid import uuid4
+
+from sqlalchemy.exc import IntegrityError, OperationalError, TimeoutError as PoolTimeout
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
@@ -12,10 +17,33 @@ settings = get_settings()
 app = FastAPI(title=settings.app_name, version=settings.app_version)
 
 
-@app.exception_handler(Exception)
-async def unhandled_exception_handler(_: Request, exc: Exception) -> JSONResponse:
-    detail = str(exc) if settings.app_env == "development" else "服务器内部错误，请稍后重试"
-    return JSONResponse(status_code=500, content={"detail": detail})
+logger = logging.getLogger("uvicorn.error")
+
+
+@app.middleware("http")
+async def trace_request(request: Request, call_next):
+    request_id = uuid4().hex
+    start = perf_counter()
+    try:
+        response = await call_next(request)
+    except Exception as exc:
+        # Never include the SQL, bind values, credentials or submitted notes in errors.
+        code = getattr(getattr(exc, "orig", None), "sqlstate", None)
+        if isinstance(exc, IntegrityError) and code in {"23503", "23505"}:
+            status, detail = 409, "数据已发生变化或记录重复，请刷新后重试"
+        elif isinstance(exc, (OperationalError, PoolTimeout)):
+            status, detail = 503, "数据库暂时不可用，请稍后重试"
+        else:
+            status, detail = 500, "服务器内部错误，请稍后重试"
+        logger.error("request_id=%s exception=%s sqlstate=%s", request_id, type(exc).__name__, code)
+        response = JSONResponse(status_code=status, content={"detail": detail, "request_id": request_id})
+    elapsed = (perf_counter() - start) * 1000
+    response.headers["X-Request-Id"] = request_id
+    response.headers["Server-Timing"] = f"app;dur={elapsed:.1f}"
+    log = logger.warning if elapsed >= 500 or response.status_code >= 400 else logger.info
+    log("request_id=%s method=%s route=%s status=%s ms=%.1f", request_id, request.method,
+        getattr(request.scope.get("route"), "path", "-"), response.status_code, elapsed)
+    return response
 
 
 if settings.trust_proxy_headers:
@@ -27,6 +55,7 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
+    expose_headers=["X-Request-Id", "Server-Timing"],
 )
 
 app.include_router(health.router)

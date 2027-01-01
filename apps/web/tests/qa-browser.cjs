@@ -50,11 +50,40 @@ const assert=require('node:assert/strict');
  });
  await check('交易统计',async()=>{for(const s of ['资金与风险','结算记录','交易概览']){await click(s);await wait()}});
  await check('交易笔记',async()=>{
-   await click('实盘笔记');await click('新建笔记');await visible('新建实盘笔记');
+   await click('实盘笔记');
+   const pages=page.getByRole('navigation',{name:'笔记分页'});
+   if(await pages.isVisible()){
+     const cards=page.locator('.notes-card');
+     assert.equal(await cards.count(),25);
+     const first=await cards.evaluateAll(nodes=>nodes.map(n=>n.dataset.entryId));
+     const response=page.waitForResponse(r=>{
+       const url=new URL(r.url());
+       return url.pathname==='/api/notes/journal-entries' && url.searchParams.get('offset')==='25'
+          && url.searchParams.get('limit')==='26';
+     });
+     await pages.getByText('下一页').click();
+     const second=await (await response).json();
+     await visible('第 2 页');
+     await cards.first().waitFor();
+     const ids=await cards.evaluateAll(nodes=>nodes.map(n=>n.dataset.entryId));
+     assert.deepEqual(ids,second.slice(0,25).map(row=>String(row.id)));
+     assert.ok(ids.every(id=>!first.includes(id)));
+     console.log('PASS journal page IDs and offset');
+   }
+   await click('新建笔记');await visible('新建实盘笔记');
    const value='QA'+Date.now();
    await page.locator('label').filter({hasText:'标的'}).locator('input').last().fill(value);
    await page.locator('.notes-modal-reason-field textarea').fill(value);
-   await click('保存');await page.getByLabel('搜索实盘笔记').fill(value);await page.locator('.notes-card').filter({hasText:value}).first().waitFor();
+   await click('保存');await wait();
+   const filtered=page.waitForResponse(r=>{
+     const url=new URL(r.url());
+     return url.pathname==='/api/notes/journal-entries' && url.searchParams.get('search')===value
+       && url.searchParams.get('offset')==='0';
+   });
+   await page.getByLabel('搜索实盘笔记').fill(value);
+   assert.equal((await (await filtered).json()).length,1);
+   await page.locator('.notes-card').filter({hasText:value}).first().waitFor();
+   assert.equal(await page.locator('.notes-card').count(),1);
  });
  await check('业务中心',async()=>{
    await visible('逐笔对账');await click('训练分析');await visible('错题本');await click('笔记管理');

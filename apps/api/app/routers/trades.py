@@ -1,10 +1,12 @@
 from collections import defaultdict, deque
 from datetime import date
 from decimal import Decimal, ROUND_HALF_UP
+from typing import Annotated
 from uuid import uuid4
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field
+from sqlalchemy import text
 from sqlmodel import Session, select
 
 from app.core.database import get_session
@@ -182,8 +184,10 @@ def trade_cash_delta(trade: Trade) -> Decimal:
 
 
 @router.get("/api/trades", response_model=list[TradeRead])
-def list_all_trades(session: Session = Depends(get_session)) -> list[Trade]:
-    statement = select(Trade).order_by(Trade.trade_date, Trade.id)
+def list_all_trades(session: Session = Depends(get_session),
+                    offset: Annotated[int, Query(ge=0)] = 0,
+                    limit: Annotated[int | None, Query(ge=1, le=500)] = None) -> list[Trade]:
+    statement = select(Trade).order_by(Trade.trade_date, Trade.id).offset(offset).limit(limit)
     return list(session.exec(statement).all())
 
 
@@ -196,7 +200,8 @@ def account_row(session: Session, *, read_only: bool = False) -> SimulationAccou
 
 def realized_balance(session: Session) -> Decimal:
     groups: dict[int, list[Trade]] = defaultdict(list)
-    for trade in session.exec(select(Trade)):
+    for trade in session.exec(select(Trade.id, Trade.session_id, Trade.trade_date, Trade.created_at,
+                                     Trade.side, Trade.price, Trade.quantity, Trade.fee)):
         groups[trade.session_id].append(trade)
     return sum((calculate_fifo_position(items).realized for items in groups.values()), Decimal("0"))
 
@@ -531,6 +536,13 @@ def create_trade(session_id: int, payload: TradeCreate, session: Session = Depen
             ):
                 raise HTTPException(409, "下单编号已用于不同交易")
             return prior
+        # The session lock serializes this check with undo, import and settlement.
+        # A delayed retry must never recreate an order that was already removed.
+        if session.get_bind().dialect.name == "postgresql" and session.execute(text("""
+            SELECT 1 FROM business_history WHERE entity='trades' AND new_row IS NULL
+              AND account_id=:aid AND session_id=:sid AND old_row->>'request_id'=:rid LIMIT 1
+        """), dict(aid=replay_session.account_id, sid=session_id, rid=payload.request_id)).first():
+            raise HTTPException(409, "该下单编号已撤销或结算，请刷新后重新下单")
     if payload.expected_date is not None and payload.expected_date != replay_session.current_date:
         raise HTTPException(409, "复盘日期已变化，请重新同步后再下单")
     if side not in {"buy", "sell"}:
@@ -568,22 +580,24 @@ def create_trade(session_id: int, payload: TradeCreate, session: Session = Depen
     if session.get_bind().dialect.name == "postgresql":
         from app.services.risk import enforce
         enforce(session, trade, timeline, account)
+    # Already flushed by validate_timeline. Return this exact row even if an undo follows commit.
+    session.expunge(trade)
     session.commit()
-    session.refresh(trade)
     return trade
 
 
 @router.patch("/api/trades/{trade_id}", response_model=TradeRead)
 def update_trade(trade_id: int, payload: TradeUpdate, session: Session = Depends(get_session)) -> Trade:
-    trade = session.get(Trade, trade_id)
+    trade = session.get(Trade, trade_id, with_for_update=True)
     if not trade:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Trade not found")
 
     for key, value in payload.model_dump(exclude_unset=True).items():
         setattr(trade, key, value)
     session.add(trade)
+    session.flush()
+    session.expunge(trade)
     session.commit()
-    session.refresh(trade)
     return trade
 
 
@@ -591,7 +605,7 @@ def update_trade(trade_id: int, payload: TradeUpdate, session: Session = Depends
 def undo_last_trade(session_id: int, trade_id: int, expected_date: date, session: Session = Depends(get_session)) -> None:
     account = account_row(session, read_only=True)
     replay = ensure_replay_session(session_id, session, lock=True)
-    latest = session.exec(select(Trade).where(Trade.session_id == session_id).order_by(Trade.id.desc())).first()
+    latest = session.exec(select(Trade).where(Trade.session_id == session_id).order_by(Trade.id.desc()).limit(1)).first()
     if (not latest or latest.id != trade_id or not latest.request_id or
             latest.trade_date != expected_date or replay.current_date != expected_date):
         raise HTTPException(409, "当前交易或复盘日已变化，请刷新后重试")
@@ -614,6 +628,9 @@ def delete_trade(trade_id: int, session: Session = Depends(get_session)) -> None
     session_id = trade.session_id
     account = account_row(session, read_only=True)
     ensure_replay_session(session_id, session, lock=True)
+    trade = session.get(Trade, trade_id, populate_existing=True, with_for_update=True)
+    if not trade:
+        raise HTTPException(404, "交易已被删除")
     session.delete(trade)
     validate_timeline(session_id, session, account)
     session.commit()
@@ -676,7 +693,6 @@ def ensure_replay_session(session_id: int, session: Session, *, lock: bool = Fal
 
 def mark_operation(session: Session, action: str) -> None:
     if session.get_bind().dialect.name == "postgresql":
-        from sqlalchemy import text
         session.execute(text("SELECT set_config('stock_sim.operation', :action, true)"), {"action": action})
 
 
@@ -686,7 +702,7 @@ def get_current_bar(replay_session: ReplaySession, session: Session) -> KlineDai
         .where(KlineDaily.instrument_id == replay_session.instrument_id)
         .where(KlineDaily.trade_date == replay_session.current_date)
         .where(KlineDaily.adjust_type == replay_session.adjust_type)
-        .order_by(KlineDaily.source_updated_at.desc())
+        .order_by(KlineDaily.source_updated_at.desc(), KlineDaily.id.desc())
     )
     bar = session.exec(statement).first()
     if not bar:

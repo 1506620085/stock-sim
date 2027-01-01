@@ -12,13 +12,24 @@ settings = get_settings()
 
 engine = create_engine(
     settings.database_url,
-    echo=settings.app_env == "development",
+    hide_parameters=True,
     pool_pre_ping=True,
 )
 
 
 def get_session(x_account_id: int = Header(1, ge=1)) -> Generator[Session, None, None]:
+    yield from scoped_session(x_account_id)
+
+
+def get_snapshot_session(x_account_id: int = Header(1, ge=1)) -> Generator[Session, None, None]:
+    yield from scoped_session(x_account_id, snapshot=True)
+
+
+def scoped_session(x_account_id: int, *, snapshot: bool = False) -> Generator[Session, None, None]:
     with Session(engine) as session:
+        if snapshot and engine.dialect.name == "postgresql":
+            conn = session.connection(execution_options={"isolation_level": "REPEATABLE READ"})
+            session.info["snapshot"] = conn.exec_driver_sql("SELECT txid_current_snapshot()::text").scalar_one()
         if x_account_id != 1 and not session.get(SimulationAccount, x_account_id):
             raise HTTPException(404, "模拟账户不存在，请切回默认账户")
         session.info["account_id"] = x_account_id

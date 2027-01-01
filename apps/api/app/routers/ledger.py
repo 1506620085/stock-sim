@@ -10,7 +10,7 @@ from app.models import ReplaySession, Trade
 from app.models.core import Settlement
 from app.routers.stats import MARK_BASIS_OPTIONS, load_bars_for_mtm
 from app.routers.trades import account_row, trade_cash_delta
-from app.services.replay.pnl import calculate_closed_trade_details, calculate_fifo_position, calculate_mtm_equity_curve
+from app.services.replay.pnl import calculate_fifo, calculate_mtm_equity_curve
 
 router = APIRouter(prefix="/api/account", tags=["account"])
 
@@ -49,7 +49,7 @@ def session_ledger(session_id: int, mark_basis: str = "low", session: Session = 
     cash = base
     quantity = fees = Decimal(0)
     first_negative = None
-    closed = calculate_closed_trade_details(trades)
+    position, closed = calculate_fifo(trades)
     by_trade = {item.trade_id: item for item in closed}
     rows = []
     unmatched = False
@@ -70,7 +70,6 @@ def session_ledger(session_id: int, mark_basis: str = "low", session: Session = 
             held_days=float(detail.share_days / detail.matched) if detail else None,
         ))
 
-    position = calculate_fifo_position(trades)
     difference = cash + position.cost - base - position.realized
     win = loss = max_win = max_loss = 0
     for item in closed:

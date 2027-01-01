@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { createServer } from "vite";
@@ -162,3 +163,15 @@ test("the last 48 points retain the full holding period scale", () => {
   assert.equal(result.lowPnlCurve[0].ratio, 0.2);
   assert.equal(result.maxFloatingLoss, -500);
 });
+
+const cases = JSON.parse(readFileSync(new URL("../../api/tests/fifo_cases.json", import.meta.url), "utf8"));
+for (const { label, rows, expected } of cases) {
+  test("FIFO parity: " + label, () => {
+    const trades = rows.map(([id, side, quantity, price, fee]) => ({ ...buy, id, side, quantity, price, fee }));
+    const result = calculatePosition(trades);
+    assert.equal(result.quantity, expected[0]);
+    assert.ok(Math.abs(result.cost - expected[1]) < 1e-8);
+    assert.ok(Math.abs(result.realized - expected[2]) < 1e-8);
+    assert.ok(Math.abs(calculateAccountEquity(trades) - 100000 - expected[2]) < 1e-8);
+  });
+}
