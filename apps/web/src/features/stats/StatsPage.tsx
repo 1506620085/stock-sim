@@ -7,12 +7,15 @@ import { FieldHelpTip } from "../../components/FieldHelpTip";
 import { loadPreferences } from "../settings/api";
 import { loadStatsSummary, type StatsSummary } from "./api";
 import { TagDetailPanel } from "./TagDetailPanel";
-import { TagDonutChart } from "./TagDonutChart";
+import { deferredPanel } from "../../components/deferredPanel";
 import { TagPeekDrawer } from "./TagPeekDrawer";
 import { TrainingFocusPanel } from "./TrainingFocusPanel";
 import { SessionLedger, SettlementHistory } from "./SessionLedger";
 import { aggregateTagStats, listTagOccurrences } from "./tagAggregation";
 import { formatTrainingRhythm, pickTrainingFocusTags } from "./trainingFocus";
+
+const TagDonutChart = deferredPanel("错因分布", () =>
+  import("./TagDonutChart").then(m => m.TagDonutChart));
 
 const emptySummary: StatsSummary = {
   total_sessions: 0,
@@ -206,7 +209,11 @@ function Overview() {
           <div className={`tag-panel-body${tagDetailOpen ? " is-detail-open" : ""}`}>
             <div className="tag-panel-main">
               <div className="tag-donut-section">
-                <TagDonutChart items={aggregatedTags} onSelectTag={selectTagFilter} />
+                {aggregatedTags.length ? (
+                  <TagDonutChart items={aggregatedTags} onSelectTag={selectTagFilter} />
+                ) : (
+                  <LoadState empty message="区间复盘添加标签后，这里会显示错因分布" />
+                )}
               </div>
               <TagDetailPanel
                 filterTag={filterTag}

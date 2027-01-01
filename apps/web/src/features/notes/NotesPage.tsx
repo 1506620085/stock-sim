@@ -1,3 +1,4 @@
+import "../../components/pageTabs.css";
 import "./notes.css";
 import { useEffect, useMemo, useState } from "react";
 import { NotebookPen, Plus, Trash2 } from "lucide-react";
@@ -14,7 +15,7 @@ import {
   loadTradingRules,
   updateJournalEntry,
 } from "./api";
-import { KnowledgeBasePanel } from "./KnowledgeBasePanel";
+import { deferredPanel } from "../../components/deferredPanel";
 import type {
   JournalEntry,
   JournalEntryInput,
@@ -22,6 +23,9 @@ import type {
   JournalSide,
   TradingRule,
 } from "./types";
+
+const KnowledgeBasePanel = deferredPanel("知识库", () =>
+  import("./KnowledgeBasePanel").then(m => m.KnowledgeBasePanel));
 
 type NotesTab = "journal" | "rules" | "period";
 

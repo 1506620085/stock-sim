@@ -1,12 +1,12 @@
 import { useEffect, useRef } from "react";
 import * as echarts from "echarts/core";
 import { PieChart } from "echarts/charts";
-import { GraphicComponent, TooltipComponent } from "echarts/components";
+import { TooltipComponent } from "echarts/components";
 import { LabelLayout } from "echarts/features";
 import { CanvasRenderer } from "echarts/renderers";
 import type { AggregatedTagStat } from "./tagAggregation";
 
-echarts.use([PieChart, TooltipComponent, GraphicComponent, LabelLayout, CanvasRenderer]);
+echarts.use([PieChart, TooltipComponent, LabelLayout, CanvasRenderer]);
 
 type Props = {
   items: AggregatedTagStat[];
@@ -48,30 +48,6 @@ export function TagDonutChart({ items, onSelectTag }: Props) {
   useEffect(() => {
     const chart = chartRef.current;
     if (!chart) return;
-
-    if (!items.length) {
-      chart.clear();
-      chart.setOption(
-        {
-          graphic: [
-            {
-              type: "text",
-              left: "center",
-              top: "middle",
-              style: {
-                text: "区间复盘添加标签后\n这里会显示错因分布",
-                fill: "#68736e",
-                fontSize: 13,
-                lineHeight: 20,
-                textAlign: "center",
-              },
-            },
-          ],
-        },
-        { notMerge: true },
-      );
-      return;
-    }
 
     const total = items.reduce((sum, item) => sum + item.count, 0);
 

@@ -18,7 +18,8 @@ import { defaultChartDisplaySettings } from "./chartDisplay";
 import { REPLAY_PENDING_CODE_KEY } from "../watchlist/selection";
 import { loadInstruments, loadPreferences, loadFeeTemplates, resolveFeeTemplate, templateToFeeSettings, resolveBarPrice, replayPriceBasisLabel, toTradePriceRule, type FeeTemplate, type ReplayPriceBasis } from "../settings/api";
 import { AppConfirmDialog, AppPromptDialog } from "../../components/AppDialog";
-import { buildReplayExcelBlob, buildReplayExcelFilename, downloadBlob, parseReplayExcelFile, type ReplayExcelPayload } from "./tradeExcel";
+import { exportReplay, importReplay, buildReplayExcelFilename, downloadBlob } from "../../utils/excel";
+import type { ReplayExcelPayload } from "./tradeExcel";
 import { ReplaySessionSwitcher } from "./ReplaySessionSwitcher";
 import { buildDefaultSessionName, getActiveReplaySessionId, setActiveReplaySessionId } from "./sessionSelection";
 import { calculateAvailableCash, calculateMaxBuyableShares, formatCurrency, normalizeTradeQuantity, SHARES_PER_LOT } from "./tradeFunds";
@@ -447,7 +448,7 @@ export function ReplayPage() {
     }
     setExcelBusy(true);
     try {
-      const blob = await buildReplayExcelBlob({
+      const blob = await exportReplay({
         instrument: activeInstrument,
         sessionId: replaySession.id,
         fullBackup: !hideFuture,
@@ -475,7 +476,7 @@ export function ReplayPage() {
     if (!file || !replaySession) return;
     setExcelBusy(true);
     try {
-      const payload = await parseReplayExcelFile(file);
+      const payload = await importReplay(file);
       if (!payload.fullBackup && (activeTrades.length || tradeReviews.length)) {
         showInfo("旧文件未标明导出范围，只能导入空会话。");
         return;

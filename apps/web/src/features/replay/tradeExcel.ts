@@ -2,7 +2,7 @@
  * tradeExcel
  * 复盘买卖记录 / 区间复盘记录的 Excel 导入导出（ExcelJS，按需加载）。
  */
-import type ExcelJS from "exceljs";
+import ExcelJS from "exceljs";
 import type { Instrument, TradeRecord, TradeReview } from "./types";
 
 export const REPLAY_EXCEL_VERSION = "stock-sim-replay-excel-v2";
@@ -10,10 +10,6 @@ export const TRADE_SHEET_NAME = "买卖记录";
 export const REVIEW_SHEET_NAME = "复盘记录";
 export const GUIDE_SHEET_NAME = "说明";
 
-async function loadExcelJS() {
-  const mod = await import("exceljs");
-  return mod.default;
-}
 
 const HEADER_FILL: ExcelJS.Fill = {
   type: "pattern",
@@ -170,7 +166,6 @@ export async function buildReplayExcelBlob(options: {
   trades: TradeRecord[];
   reviews: TradeReview[];
 }): Promise<Blob> {
-  const ExcelJS = await loadExcelJS();
   const { instrument, sessionId, trades, reviews } = options;
   const workbook = new ExcelJS.Workbook();
   workbook.creator = "stock-sim";
@@ -268,15 +263,6 @@ export async function buildReplayExcelBlob(options: {
   });
 }
 
-export function downloadBlob(blob: Blob, filename: string) {
-  const url = URL.createObjectURL(blob);
-  const anchor = document.createElement("a");
-  anchor.href = url;
-  anchor.download = filename;
-  anchor.click();
-  URL.revokeObjectURL(url);
-}
-
 function headerIndexMap(row: ExcelJS.Row): Map<string, number> {
   const map = new Map<string, number>();
   row.eachCell({ includeEmpty: false }, (cell, colNumber) => {
@@ -335,7 +321,6 @@ function parseMetricsSnapshot(row: ExcelJS.Row, map: Map<string, number>): Recor
 }
 
 export async function parseReplayExcelFile(file: File): Promise<ReplayExcelPayload> {
-  const ExcelJS = await loadExcelJS();
   const workbook = new ExcelJS.Workbook();
   const buffer = await file.arrayBuffer();
   await workbook.xlsx.load(buffer);
@@ -422,9 +407,4 @@ export async function parseReplayExcelFile(file: File): Promise<ReplayExcelPaylo
   }
 
   return { trades, reviews, fullBackup };
-}
-
-export function buildReplayExcelFilename(code: string, fullBackup: boolean) {
-  const stamp = new Date().toISOString().slice(0, 10);
-  return `复盘_${fullBackup ? "完整备份" : "可见记录"}_${code}_${stamp}.xlsx`;
 }

@@ -1,3 +1,4 @@
+import "../../components/pageTabs.css";
 import "./calculators.css";
 import { useEffect, useMemo, useState, type FormEvent, type MouseEvent, type ReactNode } from "react";
 import { Calculator, Copy, Download, FilePlus, Layers, Pencil, PiggyBank, Plus, Save, Trash2 } from "lucide-react";

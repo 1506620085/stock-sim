@@ -1,3 +1,4 @@
+import { exportLedger } from "../../utils/excel";
 import {useState} from "react";
 import {loadReplaySessions} from "../replay/api";
 import {loadTradingRules} from "../notes/api";
@@ -61,7 +62,7 @@ function Detail({sid,rules}:{sid:number;rules:{id:number;title:string}[]}){
     <div className="biz-row">
       <span className={d.audit_delta||d.mismatches.length?"biz-alert":"reconciled"}>{d.audit_delta||d.mismatches.length?"请核对差额及成交记录":"账本与现金一致"} {d.mismatches.map(m=>"#"+m.id).join(" ")}</span>
       <Action run={async()=>download("资金流水-"+sid+".csv",new Blob(["\ufeff"+ledger.map(row=>row.join(",")).join("\r\n")],{type:"text/csv"}))}>导出 CSV</Action>
-      <Action run={async()=>{const {Workbook}=await import("exceljs");const book=new Workbook();book.addWorksheet("资金流水").addRows(ledger);download("资金流水-"+sid+".xlsx",new Blob([await book.xlsx.writeBuffer()]));}}>导出 Excel</Action>
+      <Action run={async()=>download("资金流水-"+sid+".xlsx",await exportLedger(ledger))}>导出 Excel</Action>
     </div>
     <Grid heads="日期 成交编号 方向 数量 成交价 费用 净变动 现金余额 持仓 盈亏 规则 违规记录" rows={d.rows.map((r,i)=>{
       const m=marks.get(r.id);
