@@ -1,6 +1,7 @@
 from typing import BinaryIO
 from urllib.parse import urlparse
 
+import urllib3
 from minio import Minio
 from minio.error import S3Error
 
@@ -40,6 +41,10 @@ class MinioStorageProvider(StorageProvider):
             secret_key=secret_key,
             secure=secure,
             region=region or None,
+            http_client=urllib3.PoolManager(
+                timeout=urllib3.Timeout(connect=4, read=30),
+                retries=urllib3.Retry(total=1, allowed_methods={"HEAD", "GET"}),
+            ),
         )
         self._ensure_bucket()
 

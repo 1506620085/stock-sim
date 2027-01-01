@@ -8,9 +8,9 @@ export PGDATA="${PGDATA:-/var/lib/postgresql/data}"
 
 POSTGRES_DB="${POSTGRES_DB:-stock_sim}"
 POSTGRES_USER="${POSTGRES_USER:-stock_sim}"
-POSTGRES_PASSWORD="${POSTGRES_PASSWORD:-stock_sim}"
-MINIO_ROOT_USER="${MINIO_ROOT_USER:-${MINIO_ACCESS_KEY:-minioadmin}}"
-MINIO_ROOT_PASSWORD="${MINIO_ROOT_PASSWORD:-${MINIO_SECRET_KEY:-minioadmin}}"
+export POSTGRES_PASSWORD="${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}"
+MINIO_ROOT_USER="${MINIO_ROOT_USER:-${MINIO_ACCESS_KEY:?set MINIO_ACCESS_KEY}}"
+MINIO_ROOT_PASSWORD="${MINIO_ROOT_PASSWORD:-${MINIO_SECRET_KEY:?set MINIO_SECRET_KEY}}"
 MINIO_BUCKET="${MINIO_BUCKET:-stock-review}"
 
 export MINIO_ROOT_USER MINIO_ROOT_PASSWORD
@@ -23,35 +23,32 @@ export MINIO_ACCESS_KEY="${MINIO_ACCESS_KEY:-$MINIO_ROOT_USER}"
 export MINIO_SECRET_KEY="${MINIO_SECRET_KEY:-$MINIO_ROOT_PASSWORD}"
 export STORAGE_TYPE="${STORAGE_TYPE:-minio}"
 export APP_ENV="${APP_ENV:-production}"
-export TRUST_PROXY_HEADERS="${TRUST_PROXY_HEADERS:-true}"
+export TRUST_PROXY_HEADERS="${TRUST_PROXY_HEADERS:-false}"
 
+cd /app
+python -c "from app.core.config import get_settings; from app.core.security import validate; validate(get_settings())"
+export POSTGRES_DB POSTGRES_USER
 mkdir -p "$PGDATA" /run/postgresql /data /var/log/supervisor
+chown -R stockminio:stockminio /data
 chown -R postgres:postgres "$PGDATA" /run/postgresql
 chmod 700 "$PGDATA" || true
 
 if [ ! -s "${PGDATA}/PG_VERSION" ]; then
   echo "[allinone] initializing PostgreSQL data directory..."
-  gosu postgres "${PG_BIN}/initdb" -D "$PGDATA" --auth-local=trust --auth-host=scram-sha-256 --encoding=UTF8 --locale=C
+  gosu postgres "${PG_BIN}/initdb" -D "$PGDATA" --auth-local=peer --auth-host=scram-sha-256 --encoding=UTF8 --locale=C
   cat >> "${PGDATA}/postgresql.conf" <<EOF
 listen_addresses = '127.0.0.1'
 unix_socket_directories = '/run/postgresql'
 EOF
   # 临时启动以创建业务库用户
   gosu postgres "${PG_BIN}/pg_ctl" -D "$PGDATA" -o "-c listen_addresses=127.0.0.1 -c unix_socket_directories=/run/postgresql" -w start
-  gosu postgres psql -v ON_ERROR_STOP=1 -d postgres <<-EOSQL
-    DO \$\$
-    BEGIN
-      IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = '${POSTGRES_USER}') THEN
-        CREATE ROLE ${POSTGRES_USER} LOGIN PASSWORD '${POSTGRES_PASSWORD}';
-      ELSE
-        ALTER ROLE ${POSTGRES_USER} WITH LOGIN PASSWORD '${POSTGRES_PASSWORD}';
-      END IF;
-    END
-    \$\$;
+  gosu postgres psql -X -v ON_ERROR_STOP=1 -d postgres <<'EOSQL'
+\getenv db POSTGRES_DB
+\getenv role POSTGRES_USER
+\getenv password POSTGRES_PASSWORD
+CREATE ROLE :"role" LOGIN PASSWORD :'password';
+CREATE DATABASE :"db" OWNER :"role";
 EOSQL
-  if ! gosu postgres psql -d postgres -tAc "SELECT 1 FROM pg_database WHERE datname='${POSTGRES_DB}'" | grep -q 1; then
-    gosu postgres psql -d postgres -c "CREATE DATABASE ${POSTGRES_DB} OWNER ${POSTGRES_USER}"
-  fi
   gosu postgres "${PG_BIN}/pg_ctl" -D "$PGDATA" -m fast -w stop
   echo "[allinone] PostgreSQL initialized"
 else

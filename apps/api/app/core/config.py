@@ -43,6 +43,9 @@ class Settings:
     cors_origins: str = getenv("CORS_ORIGINS", DEFAULT_CORS_ORIGINS)
     trust_proxy_headers: bool = getenv("TRUST_PROXY_HEADERS", "false").lower() in {"1", "true", "yes"}
 
+    access_password: str = getenv("STOCK_SIM_PASSWORD", "")
+    trusted_proxies: str = getenv("TRUSTED_PROXIES", "127.0.0.1,::1")
+
     # Object storage
     storage_type: str = getenv("STORAGE_TYPE", "minio")
 

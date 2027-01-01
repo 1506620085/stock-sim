@@ -17,3 +17,12 @@ prototype
 **/*.tsbuildinfo
 docker/allinone/images/*.tar
 docker/external/images/*.tar
+
+**/.env
+**/.env.*
+**/.venv*
+**/*.dump
+**/*.pem
+**/*.key
+**/stock-sim-backups
+artifacts

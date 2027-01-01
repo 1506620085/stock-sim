@@ -30,75 +30,27 @@
 3. 建议内存 ≥ 4GB（一体机构建前端 + 安装依赖更吃资源）。
 4. 命令均在**仓库根目录**执行。
 
-### 防火墙端口
+### 网络与访问控制
 
-| 端口 | 模式 A | 模式 B | 用途 |
-| --- | --- | --- | --- |
-| `8080` | 开放 | 开放 | 站点（HTTP） |
-| `9000` | 开放（笔记图片） | 开放 | MinIO API |
-| `9001` | 可选 | 可选 | MinIO 控制台 |
-| `8000` | 不映射 | 可选 | 模式 B 的 API 直连 |
-| `5432` | **不对外映射** | 已有库自行管理 | 数据库 |
+两种编排只将 Web 发布到宿主机 127.0.0.1:8080。远程访问请在同一宿主机配置 HTTPS 反向代理，保留原 Host、Origin 和 Authorization，向外仅开放 HTTPS。生产模式通过 HTTP Basic 验证单个操作员，用户名为 admin，密码由 STOCK_SIM_PASSWORD 指定。认证后可访问全部模拟账户。浏览器可能缓存登录状态，共用设备请使用独立浏览器会话并在用完后关闭。
 
-局域网访问用 **`http://IP:8080`**，不要用 `https://`（未配置 SSL）。
+## 1. 首次配置
 
----
+1. 首次安装从 .env.example.A 或 .env.example.B 复制到仓库根目录的 .env。已有配置请逐项补齐，避免覆盖。
+2. 为 STOCK_SIM_PASSWORD、POSTGRES_PASSWORD、MINIO_SECRET_KEY 分别生成独立随机值。可逐次运行 python -c "import secrets; print(secrets.token_urlsafe(32))"。设置独立的 MINIO_ACCESS_KEY。数据库用户、库名和密码需要适合 URL。模式 B 应预先配置专用数据库和对象存储用户。已有卷更换密码须同步更新实际服务。
+3. 将 CORS_ORIGINS 设为浏览器访问的完整 HTTPS 来源，多个来源用英文逗号隔开，地址末尾不加斜线。本机测试可使用 http://127.0.0.1:8080。保留 VITE_API_BASE_URL 为空，浏览器同源访问 /api。MinIO 经应用代理访问。
+4. 限制 .env 和备份目录的文件权限。使用 docker compose -f docker-compose.external.yml config --quiet 校验配置，模式 A 替换为 docker-compose.allinone.yml。启动前先备份，容器会自动应用迁移。
 
-## 1. 获取代码与 `.env`
+## 2. 备份和恢复
 
-```bash
-git clone <仓库地址> stock-sim
-cd stock-sim
-```
+在安装了 PostgreSQL 客户端的维护主机上，使用与业务库版本匹配的 pg_dump 和 pg_restore。在 apps/api 下使用 Python 3.12 环境并配置要备份的数据库，BACKUP_DIR 指向受限持久化目录。
 
-按模式复制环境文件后，默认账号如下（可按需改强密码）：
+- python -m app.maintenance backup --database-only 创建数据库归档。移除 --database-only 可同时备份 MinIO 桶。
+- python -m app.maintenance verify --key 备份编号 校验归档。仅恢复可信来源的备份。
+- python -m app.maintenance drill 对源库创建一致性快照，备份并还原到新库，逐表比较行数和摘要。执行账号需要建库权限。演练会留下隔离库，按数据保留策略管理。
+- python -m app.maintenance restore --key 备份编号 --target 新库名称 恢复到新库。包含对象的归档另需 --bucket 新桶名。确认恢复结果后再决定是否切换。
+- python -m app.maintenance schedule --database-only --at 18:30 --retain-days 30 为现有每日维护任务，除备份外还会执行行情及账户维护。只需备份时请定时调用 backup 子命令。保留异机加密副本并定期进行恢复演练。
 
-| | 模式 A（`.env.example.A`，一体机自建） | 模式 B（`.env.example.B`，须与已有服务一致） |
-| --- | --- | --- |
-| PostgreSQL 库名 | `stock_sim` | `stock_sim` |
-| PostgreSQL 用户 | `stock_sim` | `postgres` |
-| PostgreSQL 密码 | `stock_sim` | `postgres` |
-| MinIO Access Key | `minioadmin` | `minioadmin` |
-| MinIO Secret Key | `minioadmin` | `minioadmin` |
-| MinIO Bucket | `stock-review` | `stock-review` |
-| MinIO 控制台 | `http://127.0.0.1:9001`（账号同上 Access/Secret） | 已有 MinIO 的控制台地址 |
-
-```bash
-# 模式 A 一体机
-cp .env.example.A .env
-
-# 或模式 B 复用已有库
-cp .env.example.B .env
-```
-
-Windows PowerShell：
-
-```powershell
-Copy-Item .env.example.A .env
-# 或
-Copy-Item .env.example.B .env
-```
-
-局域网示例（假设 IP `192.168.1.100`），在对应 `.env` 中至少改地址；生产环境建议同时改密码：
-
-```env
-WEB_PORT=8080
-CORS_ORIGINS=http://192.168.1.100:8080,http://127.0.0.1:8080,http://localhost:8080
-MINIO_PUBLIC_ENDPOINT=http://192.168.1.100:9000
-# 模式 A 默认：POSTGRES_USER/PASSWORD=stock_sim，MINIO_ACCESS_KEY/SECRET_KEY=minioadmin
-# 模式 B 默认模板：POSTGRES_USER/PASSWORD=postgres，MINIO 同上；必须改成与已有容器一致
-```
-
-> `0.0.0.0` 不能写进 `CORS_ORIGINS` / `MINIO_PUBLIC_ENDPOINT`。模式 B 的 `POSTGRES_*` / `MINIO_*` 必须与已有 Postgres / MinIO 一致，否则 api 连不上库或对象存储。
-
-`git pull` 只更新源码；更新后需重新 `build`（见第 7 节）。若 pull 因本地改过 compose/Dockerfile 失败：
-
-```bash
-git checkout -- docker-compose.yml docker-compose.external.yml docker/external
-git pull
-```
-
----
 
 ## 3. 模式 A：一体机（单容器）
 
@@ -108,29 +60,19 @@ git pull
 Nginx(:80)  → 静态前端 + 反代 /api
 FastAPI     → 127.0.0.1:8000
 PostgreSQL  → 127.0.0.1:5432（仅容器内）
-MinIO       → :9000 / 控制台 :9001
+MinIO       → 127.0.0.1:9000 / 控制台 127.0.0.1:9001
 ```
 
 由 `supervisord` 托管进程；数据落在 Docker volume，容器重建不丢库。
 
-### 默认账号（一体机自建）
+### 凭据
 
-| 服务 | 变量 | 默认值 |
-| --- | --- | --- |
-| PostgreSQL | `POSTGRES_DB` | `stock_sim` |
-| PostgreSQL | `POSTGRES_USER` | `stock_sim` |
-| PostgreSQL | `POSTGRES_PASSWORD` | `stock_sim` |
-| MinIO | `MINIO_ACCESS_KEY` / `MINIO_ROOT_USER` | `minioadmin` |
-| MinIO | `MINIO_SECRET_KEY` / `MINIO_ROOT_PASSWORD` | `minioadmin` |
-| MinIO | `MINIO_BUCKET` | `stock-review` |
-
-MinIO 控制台：`http://127.0.0.1:9001`，用上述 Access/Secret 登录。
+初始化前完成第 1 节配置。仅容器内部可访问 MinIO 控制台。
 
 ### 3.1 启动
 
 ```bash
-cp .env.example.A .env   # 首次；默认账号见上表
-# 局域网请改 CORS_ORIGINS、MINIO_PUBLIC_ENDPOINT；生产建议改密码
+# 首次启动前先完成第 1 节配置
 
 docker compose -f docker-compose.allinone.yml up -d --build
 ```
@@ -196,7 +138,7 @@ docker compose -f docker-compose.allinone.yml logs -f app
 | 前端 | http://127.0.0.1:8080 |
 | API | http://127.0.0.1:8080/api/health |
 | 数据库 | http://127.0.0.1:8080/api/health/db |
-| MinIO 控制台 | http://127.0.0.1:9001 |
+
 
 容器名：`stock-sim`。
 
@@ -209,7 +151,7 @@ docker compose -f docker-compose.allinone.yml logs -f app
 
 **不要**再配置 `stock-sim-shared`，也**不需要**已有 postgres/minio。
 
-浏览器侧仍依赖 `.env` 中的 `CORS_ORIGINS`、`MINIO_PUBLIC_ENDPOINT`（填局域网可达地址）。
+浏览器通过同源 /api/storage 读取笔记图片。
 
 ### 3.3 数据卷
 
@@ -241,22 +183,11 @@ docker compose -f docker-compose.allinone.yml up -d --force-recreate app
 ### 4.1 前置
 
 ```bash
-docker ps   # 确认已有 postgres、minio，且映射 5432 / 9000
-docker exec -it postgres psql -U postgres -c "CREATE DATABASE stock_sim;"
+docker ps   # 确认已有 postgres、minio
+docker exec -it postgres psql -U postgres -c "CREATE DATABASE stock_sim OWNER stock_sim;"
 ```
 
-`.env` 账号须与已有库一致：`cp .env.example.B .env` 后按实况修改。模板里的占位默认值为：
-
-| 服务 | 变量 | 模板默认值（仅示例） |
-| --- | --- | --- |
-| PostgreSQL | `POSTGRES_DB` | `stock_sim` |
-| PostgreSQL | `POSTGRES_USER` | `postgres` |
-| PostgreSQL | `POSTGRES_PASSWORD` | `postgres` |
-| MinIO | `MINIO_ACCESS_KEY` | `minioadmin` |
-| MinIO | `MINIO_SECRET_KEY` | `minioadmin` |
-| MinIO | `MINIO_BUCKET` | `stock-review` |
-
-若你的 Postgres 不是 `postgres`/`postgres`，或 MinIO 不是 `minioadmin`，必须改 `.env`，否则会出现连库失败或上传笔记图片 403。
+将数据库、存储和应用密钥按第 1 节配置。确认外部服务已加入共享网络。
 
 可选：弱网环境先预拉基础镜像：
 
@@ -305,11 +236,10 @@ docker compose -f docker-compose.external.yml up -d --build
 
 | 变量 | 作用 |
 | --- | --- |
-| `CORS_ORIGINS` | 浏览器 Origin 白名单；局域网必须加 `http://局域网IP:8080` |
-| `MINIO_PUBLIC_ENDPOINT` | 返回给浏览器的对象 URL；局域网勿用 `127.0.0.1` |
-| `MINIO_ENDPOINT` | api **容器内**访问 MinIO（模式 A 固定本机；模式 B 为 `minio` 或宿主机） |
-| `POSTGRES_USER` / `POSTGRES_PASSWORD` / `POSTGRES_DB` | 数据库账号；模式 A 默认 `stock_sim`/`stock_sim`/`stock_sim`；模式 B 须与已有库一致 |
-| `MINIO_ACCESS_KEY` / `MINIO_SECRET_KEY` | MinIO 账号；两边模板默认均为 `minioadmin`/`minioadmin` |
+| STOCK_SIM_PASSWORD | 应用登录密码 |
+| CORS_ORIGINS | 同源站点白名单 |
+| POSTGRES_USER / POSTGRES_PASSWORD | 数据库用户和独立密码 |
+| MINIO_ACCESS_KEY / MINIO_SECRET_KEY | 存储凭据 |
 | `MINIO_BUCKET` | 桶名，默认 `stock-review` |
 | `VITE_API_BASE_URL` | 留空，走同域 `/api` |
 
@@ -332,7 +262,7 @@ docker compose -f docker-compose.external.yml up -d --build
                     Nginx → 静态页
                          → 127.0.0.1:8000 FastAPI
                     PostgreSQL / MinIO（同容器，volume 持久化）
-浏览器 → :9000 → MinIO（笔记图片）
+浏览器 → Nginx → /api/storage → MinIO
 ```
 
 ### 模式 B
@@ -418,13 +348,13 @@ docker compose -f docker-compose.allinone.yml up -d
 
 这是 **Docker 构建容器 DNS 坏了**（换阿里云/清华源也一样会 `Temporary failure resolving`），不是单纯换源能解决。
 
-一体机 compose 已为 build 设置 `network: host`（走宿主机 DNS）。同步后：
+检查构建网络的 DNS 和镜像源连通性。
 
 ```bash
 docker compose -f docker-compose.allinone.yml build app
 ```
 
-若旧版 compose 还没有 `network: host`，可先手动：
+若隔离构建网络无法访问软件源，先检查 DNS。仅在受信任的专用构建机上可临时采用以下方式。
 
 ```bash
 DOCKER_BUILDKIT=1 docker build --network=host \
@@ -461,7 +391,7 @@ docker compose exec api alembic current
 
 ### 8.6 局域网无法安全连接
 
-用 `http://` 不是 `https://`。
+检查外层 HTTPS 反向代理证书、Host、Origin 和 CORS_ORIGINS 是否一致。
 
 ### 8.7 git pull 后页面仍旧
 
@@ -478,15 +408,14 @@ docker compose exec api alembic current
 ### 模式 A（一体机）
 
 1. [ ] 安装 Docker  
-2. [ ] `cp .env.example.A .env`，改 CORS / MinIO 公网地址 / 密码  
-3. [ ] `docker compose -f docker-compose.allinone.yml up -d --build`  
-4. [ ] 打开 `http://服务器:8080` 与 `/api/health/db`  
-5. [ ] （可选）放行 8080、9000  
+2. [ ] 填写模式 A 环境变量并备份
+3. [ ] 校验配置并构建镜像
+4. [ ] 核对登录、健康检查和 HTTPS 入口
 
 ### 模式 B
 
 1. [ ] 已有 `postgres`、`minio`  
-2. [ ] `cp .env.example.B .env`，账号与已有服务一致；局域网改 CORS / `MINIO_PUBLIC_ENDPOINT`  
+2. [ ] 设置独立的应用密码并核对已有服务凭据
 3. [ ] 创建库 + `./docker/external/setup-network.sh`（或宿主机连接）  
 4. [ ] `docker compose -f docker-compose.external.yml up -d --build`  
 5. [ ] 验证健康检查  

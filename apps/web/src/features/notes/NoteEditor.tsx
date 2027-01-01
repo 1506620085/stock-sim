@@ -1227,8 +1227,8 @@ export function NoteEditor({ noteId, content, documentTitle = "", saveState = "i
     event.target.value = "";
     if (!file || !editor) return;
 
-    if (!file.type.startsWith("image/")) {
-      showError("请选择图片文件");
+    if (!["image/png", "image/jpeg", "image/gif", "image/webp", "image/bmp"].includes(file.type)) {
+      showError("请选择 PNG、JPEG、GIF、WebP 或 BMP 图片");
       return;
     }
     if (file.size > 10 * 1024 * 1024) {
@@ -1382,7 +1382,7 @@ export function NoteEditor({ noteId, content, documentTitle = "", saveState = "i
           <ImageIcon className={uploadingImage ? "kb-toolbar-spin" : undefined} size={15} />
         </ToolbarButton>
         <input
-          accept="image/*"
+          accept="image/png,image/jpeg,image/gif,image/webp,image/bmp"
           className="kb-hidden-file-input"
           onChange={onImageFileSelected}
           ref={imageInputRef}

@@ -38,7 +38,7 @@ for i in $(seq 1 60); do
   fi
 done
 
-python - <<'PY' || true
+python - <<'PY'
 import os
 from minio import Minio
 
@@ -61,7 +61,8 @@ PY
 
 cd /app
 echo "[api] running migrations..."
+python -c "from app.core.config import get_settings; from app.core.security import validate; validate(get_settings())"
 alembic upgrade head
 echo "[api] migrations applied"
 
-exec uvicorn app.main:app --host 127.0.0.1 --port 8000 --proxy-headers --forwarded-allow-ips='*'
+exec uvicorn app.main:app --host 127.0.0.1 --port 8000 --no-proxy-headers --no-access-log

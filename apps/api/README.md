@@ -12,11 +12,13 @@
 
 ## 本地环境搭建
 
+使用 Python 3.12。以下命令在 apps/api 目录的 Windows 命令提示符执行。已有配置时保留 .env。生产访问控制与恢复演练见仓库的 docs/Docker部署.md。
+
 ```bash
-python -m venv .venv
-.venv\Scripts\activate
-pip install -r requirements.txt
-copy .env.example .env
+py -3.12 -m venv ..\..\.venv312
+..\..\.venv312\Scripts\activate
+python -m pip install -r requirements-test.txt
+if not exist .env copy .env.example .env
 ```
 
 本地开发需要先启动 PostgreSQL，并确认 `DATABASE_URL` 指向目标库。仓库默认 Compose 使用外部数据库。
@@ -24,14 +26,14 @@ copy .env.example .env
 在 `apps/api` 目录执行数据库迁移：
 
 ```bash
-.venv\Scripts\activate
+..\..\.venv312\Scripts\activate
 python -m alembic upgrade head
 ```
 
 若未激活虚拟环境，也可直接运行：
 
 ```bash
-.venv\Scripts\python.exe -m alembic upgrade head
+..\..\.venv312\Scripts\python.exe -m alembic upgrade head
 ```
 
 历史 SQL 脚本仅初始化到版本 0003。只在空库使用，随后继续运行迁移。
@@ -204,7 +206,7 @@ QINIU_DOMAIN=https://your-domain.com
 
 | 方法 | 路径 | 说明 |
 |------|------|------|
-| `POST` | `/api/storage/upload?folder=&filename=` | 上传图片（请求体为原始二进制，`Content-Type` 为图片 MIME） |
+| `POST` | `/api/storage/upload?folder=&filename=` | 上传 10 MiB 以内的 PNG、JPEG、GIF、WebP、BMP 位图，目录为 notes 或 notes/笔记编号 |
 | `GET` | `/api/storage/files/{key}` | 读取已上传文件（编辑器内嵌图片使用此稳定地址） |
 
 上传成功示例响应：
@@ -278,7 +280,7 @@ apps/api/
 - `oss2`
 - `qiniu`
 
-执行 `pip install -r requirements.txt` 即可一并安装。
+执行 `python -m pip install -r requirements-test.txt` 即可一并安装。
 
 ## 升级模拟账户到 0008
 

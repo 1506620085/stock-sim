@@ -62,7 +62,7 @@ def search_instruments(
     except MarketDataError as exc:
         if results:
             return results
-        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="行情服务暂时不可用，请检查数据源配置后重试") from exc
 
     known_symbols = {item.symbol for item in results}
     remote_by_symbol = {quote.symbol: quote for quote in remote_results}
@@ -173,7 +173,7 @@ def sync_instrument_klines(
             incremental=incremental,
         )
     except MarketDataError as exc:
-        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)) from exc
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="行情服务暂时不可用，请检查数据源配置后重试") from exc
 
     return KlineSyncResult(
         instrument_id=instrument.id,

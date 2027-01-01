@@ -54,7 +54,7 @@ def checksum(path):
 
 
 def inspect(path):
-    if path.is_symlink() or path.resolve().parent != root:
+    if path.is_symlink() or path.resolve().parent != root or (path / "manifest.json").is_symlink():
         raise ValueError("备份路径无效")
     manifest = json.loads((path / "manifest.json").read_text(encoding="utf-8"))
     names = ["db.dump"] + [str(i) for i in range(len(manifest["objects"]))]
@@ -68,11 +68,12 @@ def inspect(path):
     return manifest
 
 
-def backup(database_only=False):
+def backup(database_only=False, *, snapshot=None):
     key = datetime.now(timezone.utc).strftime("stock-%Y%m%dT%H%M%S-") + uuid.uuid4().hex[:8]
     path = root / (key + ".partial")
     path.mkdir(parents=True, mode=0o700)
-    pg("pg_dump", url.database, "--format=custom", "--file", path / "db.dump", "--dbname", url.database)
+    options = ["--snapshot", snapshot] if snapshot else []
+    pg("pg_dump", url.database, "--format=custom", *options, "--file", path / "db.dump", "--dbname", url.database)
     manifest = dict(database=url.database, bucket=None, objects=[], hashes={})
     if not database_only:
         if settings.storage_type.lower() != "minio":
@@ -142,6 +143,45 @@ def restore(path, target, bucket):
     print("已恢复到新目标，当前应用配置未更改", target, bucket or "")
 
 
+def fingerprints(conn):
+    """Stream deterministic public-table contents without putting row data in the report."""
+    conn.execute("SET LOCAL TIME ZONE 'UTC'")
+    tables = conn.execute("SELECT tablename FROM pg_tables WHERE schemaname='public' ORDER BY 1").fetchall()
+    result = {}
+    for (table,) in tables:
+        query = sql.SQL('SELECT to_jsonb(t)::text AS body FROM public.{} t ORDER BY 1').format(sql.Identifier(table))
+        digest = hashlib.sha256()
+        count = 0
+        with conn.cursor(name="verify_rows") as cursor:
+            cursor.execute(query)
+            for (body,) in cursor:
+                digest.update(body.encode("utf-8") + b"\n")
+                count += 1
+        result[table] = (count, digest.hexdigest())
+    return result
+
+
+def drill():
+    """Always create a new isolated database. Never restore over an existing target."""
+    target = "stock_sim_qa_" + uuid.uuid4().hex[:12]
+    dsn = url.set(drivername="postgresql")
+    with psycopg.connect(dsn.render_as_string(hide_password=False)) as source:
+        source.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+        snapshot = source.execute("SELECT pg_export_snapshot()").fetchone()[0]
+        key = backup(database_only=True, snapshot=snapshot)
+        expected = fingerprints(source)
+    restore(root / key, target, None)
+    with psycopg.connect(dsn.set(database=target).render_as_string(hide_password=False)) as restored:
+        actual = fingerprints(restored)
+        version = restored.execute("SELECT version_num FROM alembic_version").fetchone()[0]
+        invalid = restored.execute("SELECT count(*) FROM pg_index WHERE NOT indisvalid").fetchone()[0]
+    differences = [name for name in expected.keys() | actual.keys() if expected.get(name) != actual.get(name)]
+    if not expected or differences or invalid:
+        raise RuntimeError(f"恢复校验失败，差异表 {differences}，无效索引 {invalid}")
+    print(json.dumps(dict(backup=key, target=target, revision=version, tables=len(actual),
+                          rows=sum(row[0] for row in actual.values()), invalid_indexes=invalid)))
+
+
 def daily(adjust, repair):
     from app.routers.business import capture
     from app.routers.market_ops import sync, quality, refresh
@@ -174,7 +214,7 @@ def daily(adjust, repair):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("task",choices=["backup","verify","list","restore","migrate","daily","schedule"])
+    parser.add_argument("task",choices=["drill","backup","verify","list","restore","migrate","daily","schedule"])
     parser.add_argument("--key")
     parser.add_argument("--target")
     parser.add_argument("--bucket")
@@ -184,7 +224,9 @@ def main():
     parser.add_argument("--retain-days",type=int,default=0)
     parser.add_argument("--at",default="18:30")
     args = parser.parse_args()
-    if args.task=="list":
+    if args.task=="drill":
+        drill()
+    elif args.task=="list":
         for path in listing():
             item=json.loads((path/"manifest.json").read_text(encoding="utf-8"))
             print(path.name,item["database"],item["bucket"] or "仅数据库",len(item["objects"]))

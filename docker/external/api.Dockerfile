@@ -17,13 +17,16 @@ RUN apt-get update \
 COPY apps/api/requirements.txt .
 RUN pip install -r requirements.txt
 
-COPY apps/api/ .
+COPY apps/api/app /app/app
+COPY apps/api/alembic.ini /app/
 COPY docker/external/api-entrypoint.sh /entrypoint.sh
 RUN sed -i 's/\r$//' /entrypoint.sh && chmod +x /entrypoint.sh
 
+RUN useradd --create-home --uid 10001 stockapi
+USER stockapi
 EXPOSE 8000
 
 HEALTHCHECK --interval=15s --timeout=5s --start-period=40s --retries=5 \
-  CMD curl -fsS http://127.0.0.1:8000/api/health || exit 1
+  CMD curl -fsS http://127.0.0.1:8000/api/health/db || exit 1
 
 ENTRYPOINT ["/entrypoint.sh"]

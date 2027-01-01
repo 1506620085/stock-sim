@@ -6,8 +6,7 @@ FROM node:22-bookworm-slim AS build
 WORKDIR /app
 
 COPY apps/web/package.json apps/web/package-lock.json ./
-RUN npm ci \
- && npm install --no-save @rollup/rollup-linux-x64-gnu
+RUN npm ci
 
 COPY apps/web/ ./
 
@@ -24,4 +23,4 @@ COPY --from=build /app/dist /usr/share/nginx/html
 EXPOSE 80
 
 HEALTHCHECK --interval=15s --timeout=5s --start-period=20s --retries=5 \
-  CMD wget -qO- http://127.0.0.1/ >/dev/null || exit 1
+  CMD wget -qO- http://127.0.0.1/api/health/db >/dev/null || exit 1

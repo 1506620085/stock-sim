@@ -138,5 +138,5 @@ def sync(key: int, adjust: Adjust = "qfq", repair: bool = False, session: Sessio
         except MarketDataError as exc:
             session.rollback()
             if attempt:
-                log(session,symbol,False,str(exc))
-                raise HTTPException(503,str(exc)) from exc
+                log(session,symbol,False,"行情数据同步失败")
+                raise HTTPException(503,"行情数据同步失败，请检查上游服务") from exc

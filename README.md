@@ -17,8 +17,9 @@ prototype/ 旧静态交互原型
 正式前端不能直接双击打开 `apps/web/index.html`。Vite 使用 ES module，必须通过本地开发服务器访问。
 
 ```bash
-npm install
-npm run dev:web
+cd apps/web
+npm ci
+npm run dev
 ```
 
 访问：
@@ -31,26 +32,16 @@ http://127.0.0.1:5173
 
 ## 启动 PostgreSQL
 
-项目主数据库为 PostgreSQL。可以在仓库根目录启动本地数据库：
-
-```bash
-docker compose up -d postgres
-```
-
-默认连接：
-
-```text
-postgresql+psycopg://stock_sim:stock_sim@localhost:5432/stock_sim
-```
+配置已有 PostgreSQL 数据库，或参照 docs/Docker部署.md 启动一体机。
 
 ## 启动后端
 
 ```bash
 cd apps/api
-python -m venv .venv
-.venv\Scripts\activate
-pip install -r requirements.txt
-copy .env.example .env
+py -3.12 -m venv ..\..\.venv312
+..\..\.venv312\Scripts\activate
+python -m pip install -r requirements-test.txt
+if not exist .env copy .env.example .env
 alembic upgrade head
 python -m uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
 ```
@@ -93,14 +84,15 @@ http://127.0.0.1:5173
 **模式 A（推荐干净机器）— 单容器含前端 + API + PostgreSQL + MinIO：**
 
 ```bash
-cp .env.example.A .env   # Windows: Copy-Item .env.example.A .env
+test -f .env || cp .env.example.A .env
+# 启动前请按 docs/Docker部署.md 配置独立密码和来源白名单
 docker compose -f docker-compose.allinone.yml up -d --build
 ```
 
 **模式 B — 复用已有 postgres / minio，只起 api + web：**
 
 ```bash
-cp .env.example.B .env   # Windows: Copy-Item .env.example.B .env
+test -f .env || cp .env.example.B .env   # Windows: Copy-Item .env.example.B .env
 chmod +x docker/external/*.sh
 ./docker/external/setup-network.sh
 docker compose -f docker-compose.external.yml up -d --build

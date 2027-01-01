@@ -5,22 +5,18 @@ from pathlib import PurePosixPath
 
 from fastapi import APIRouter, HTTPException, Query, Request, status
 from fastapi.responses import Response
+from starlette.concurrency import run_in_threadpool
 
 from app.schemas import StorageUploadRead
 from app.services.storage import get_storage_service
 
 router = APIRouter(prefix="/api/storage", tags=["storage"])
 
-ALLOWED_IMAGE_TYPES = {
-    "image/jpeg",
-    "image/jpg",
-    "image/png",
-    "image/gif",
-    "image/webp",
-    "image/svg+xml",
-    "image/bmp",
+IMAGE_TYPES = {
+    ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png",
+    ".gif": "image/gif", ".webp": "image/webp", ".bmp": "image/bmp",
 }
-ALLOWED_EXTENSIONS = (".jpg", ".jpeg", ".png", ".gif", ".webp", ".svg", ".bmp")
+NOTE_FOLDER = r"notes(?:/[0-9]{1,20})?"
 MAX_UPLOAD_BYTES = 10 * 1024 * 1024  # 10MB
 
 
@@ -31,6 +27,8 @@ def sanitize_filename(filename: str | None) -> str:
 
 
 def build_object_key(filename: str, folder: str = "notes") -> str:
+    if not re.fullmatch(NOTE_FOLDER, folder):
+        raise HTTPException(400, "无效的笔记目录")
     stamp = datetime.now(timezone.utc).strftime("%Y%m%d")
     unique = uuid.uuid4().hex[:12]
     safe_name = sanitize_filename(filename)
@@ -41,52 +39,58 @@ def public_file_url(key: str) -> str:
     return f"/api/storage/files/{key.lstrip('/')}"
 
 
-def ensure_image(content_type: str, filename: str) -> None:
-    ctype = (content_type or "").lower().split(";")[0].strip()
-    if ctype in ALLOWED_IMAGE_TYPES:
-        return
-    if filename.lower().endswith(ALLOWED_EXTENSIONS):
-        return
-    raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="仅支持上传图片文件")
+def image_type(data: bytes) -> str:
+    # Only serve recognized raster containers. Do not decode untrusted pixels in the API.
+    if 0 < len(data) <= MAX_UPLOAD_BYTES:
+        if (data.startswith(b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR")
+                and len(data) >= 45 and data.endswith(b"IEND\xaeB\x60\x82")):
+            return "image/png"
+        if len(data) > 16 and data.startswith(b"\xff\xd8\xff") and data.endswith(b"\xff\xd9"):
+            return "image/jpeg"
+        if len(data) > 13 and data.startswith((b"GIF87a", b"GIF89a")) and data.endswith(b";"):
+            return "image/gif"
+        if (data.startswith(b"RIFF") and data[8:16] in (b"WEBPVP8 ", b"WEBPVP8L", b"WEBPVP8X")
+                and int.from_bytes(data[4:8], "little") + 8 == len(data)):
+            return "image/webp"
+        if len(data) >= 54 and data.startswith(b"BM") and int.from_bytes(data[2:6], "little") == len(data):
+            return "image/bmp"
+    raise HTTPException(415, "仅支持 PNG、JPEG、GIF、WebP 和 BMP 位图")
 
 
 @router.post("/upload", response_model=StorageUploadRead)
 async def upload_file(
     request: Request,
     folder: str = Query("notes"),
-    filename: str = Query("image.png"),
+    filename: str = Query("image.png", max_length=180),
 ) -> StorageUploadRead:
     """上传图片：请求体为原始二进制，Content-Type 为图片 MIME。"""
-    content_type = request.headers.get("content-type", "")
-    ensure_image(content_type, filename)
-
-    data = await request.body()
-    if not data:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="文件内容为空")
-    if len(data) > MAX_UPLOAD_BYTES:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="图片大小不能超过 10MB")
-
-    key = build_object_key(filename, folder=folder or "notes")
-    storage = get_storage_service()
-    mime = content_type.split(";")[0].strip() or "application/octet-stream"
-
+    key = build_object_key(filename, folder)
+    declared = request.headers.get("content-type", "").partition(";")[0].strip().lower()
+    expected = IMAGE_TYPES.get(PurePosixPath(key).suffix.lower())
+    if not expected or declared.replace("image/jpg", "image/jpeg") not in {expected, "application/octet-stream"}:
+        raise HTTPException(415, "图片类型和扩展名不一致")
+    length = request.headers.get("content-length")
+    if length and (not length.isdecimal() or len(length) > 10 or int(length) > MAX_UPLOAD_BYTES):
+        raise HTTPException(413, "图片大小不能超过 10MB")
+    body = bytearray()
+    async for chunk in request.stream():
+        if len(body) + len(chunk) > MAX_UPLOAD_BYTES:
+            raise HTTPException(413, "图片大小不能超过 10MB")
+        body.extend(chunk)
+    data = bytes(body)
+    mime = image_type(data)
+    if mime != expected:
+        raise HTTPException(415, "图片内容和扩展名不一致")
     try:
-        obj = storage.upload(
+        storage = await run_in_threadpool(get_storage_service)
+        obj = await run_in_threadpool(storage.upload,
             key=key,
             data=data,
             content_type=mime,
             size=len(data),
         )
-    except ModuleNotFoundError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail=f"对象存储依赖未安装：{exc.name}。请执行 pip install -r requirements.txt",
-        ) from exc
     except Exception as exc:
-        raise HTTPException(
-            status_code=status.HTTP_502_BAD_GATEWAY,
-            detail=f"上传到对象存储失败：{exc}",
-        ) from exc
+        raise HTTPException(502, "图片上传失败，请检查对象存储服务") from exc
 
     return StorageUploadRead(
         key=obj.key,
@@ -99,30 +103,19 @@ async def upload_file(
 
 @router.get("/files/{file_key:path}")
 def download_file(file_key: str) -> Response:
-    key = file_key.lstrip("/")
-    if not key or ".." in key.split("/"):
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="无效的文件路径")
-
-    storage = get_storage_service()
+    if not re.fullmatch(NOTE_FOLDER + r"/[0-9]{8}/[\w.\-]{1,210}", file_key):
+        raise HTTPException(400, "无效的文件路径")
     try:
-        if not storage.exists(key):
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="文件不存在")
-        data, content_type = storage.download(key)
-    except ModuleNotFoundError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail=f"对象存储依赖未安装：{exc.name}。请执行 pip install -r requirements.txt",
-        ) from exc
+        storage = get_storage_service()
+        if not storage.exists(file_key):
+            raise HTTPException(404, "文件不存在")
+        data, _ = storage.download(file_key)
     except HTTPException:
         raise
     except Exception as exc:
-        raise HTTPException(
-            status_code=status.HTTP_502_BAD_GATEWAY,
-            detail=f"读取对象存储失败：{exc}",
-        ) from exc
-
-    return Response(
-        content=data,
-        media_type=content_type or "application/octet-stream",
-        headers={"Cache-Control": "public, max-age=86400"},
-    )
+        raise HTTPException(502, "图片读取失败，请检查对象存储服务") from exc
+    return Response(content=data, media_type=image_type(data), headers={
+        "Cache-Control": "private, no-store",
+        "Content-Security-Policy": "default-src 'none'; sandbox",
+        "X-Content-Type-Options": "nosniff",
+    })

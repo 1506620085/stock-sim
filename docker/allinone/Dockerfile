@@ -28,15 +28,7 @@ ENV NPM_CONFIG_REGISTRY=${NPM_REGISTRY} \
 WORKDIR /web
 
 COPY apps/web/package.json apps/web/package-lock.json ./
-# 弱网下失败则自动重试（npm 本身不支持跨进程断点续传）
-RUN set -eux; \
-    for i in 1 2 3 4 5; do \
-      npm ci && break; \
-      echo "[web-build] npm ci failed (attempt $$i), retrying in 15s..."; \
-      sleep 15; \
-      if [ "$$i" -eq 5 ]; then exit 1; fi; \
-    done; \
-    npm install --no-save @rollup/rollup-linux-x64-gnu
+RUN npm ci
 
 COPY apps/web/ ./
 
@@ -55,9 +47,6 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PGDATA=/var/lib/postgresql/data \
     POSTGRES_DB=stock_sim \
     POSTGRES_USER=stock_sim \
-    POSTGRES_PASSWORD=stock_sim \
-    MINIO_ROOT_USER=minioadmin \
-    MINIO_ROOT_PASSWORD=minioadmin \
     MINIO_BUCKET=stock-review \
     TZ=Asia/Shanghai
 
@@ -86,9 +75,9 @@ RUN set -eux; \
         && apt-cache show curl >/dev/null 2>&1; then \
         break; \
       fi; \
-      echo "[apt] update/DNS failed (attempt $$i), retrying in 10s..."; \
+      echo "[apt] update/DNS failed (attempt $i), retrying in 10s..."; \
       sleep 10; \
-      if [ "$$i" -eq 5 ]; then \
+      if [ "$i" -eq 5 ]; then \
         echo "[apt] still cannot resolve apt mirrors. Fix Docker DNS or build with --network=host"; \
         exit 1; \
       fi; \
@@ -114,7 +103,8 @@ COPY apps/api/requirements.txt /app/requirements.txt
 ARG PIP_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple
 RUN pip install -i "${PIP_INDEX_URL}" -r /app/requirements.txt
 
-COPY apps/api/ /app/
+COPY apps/api/app /app/app
+COPY apps/api/alembic.ini /app/
 COPY --from=web-build /web/dist /usr/share/nginx/html
 
 COPY docker/allinone/nginx.conf /etc/nginx/conf.d/default.conf
@@ -122,16 +112,17 @@ COPY docker/allinone/supervisord.conf /etc/supervisor/conf.d/stock-sim.conf
 COPY docker/allinone/entrypoint.sh /entrypoint.sh
 COPY docker/allinone/start-api.sh /start-api.sh
 
+RUN useradd --create-home --uid 10001 stockapi && useradd --create-home --uid 10002 stockminio
 RUN rm -f /etc/nginx/sites-enabled/default \
  && sed -i 's/\r$//' /entrypoint.sh /start-api.sh \
  && chmod +x /entrypoint.sh /start-api.sh \
  && mkdir -p /var/lib/postgresql/data \
  && chown -R postgres:postgres /var/lib/postgresql
 
-EXPOSE 80 9000 9001
+EXPOSE 80
 
 HEALTHCHECK --interval=20s --timeout=5s --start-period=90s --retries=10 \
-  CMD curl -fsS http://127.0.0.1/api/health || exit 1
+  CMD curl -fsS http://127.0.0.1/api/health/db || exit 1
 
 VOLUME ["/var/lib/postgresql/data", "/data"]
 

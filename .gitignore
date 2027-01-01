@@ -17,3 +17,7 @@ __pycache__/
 Thumbs.db
 docker/allinone/images/*.tar
 docker/external/images/*.tar
+
+.venv312/
+*.dump
+stock-sim-backups/

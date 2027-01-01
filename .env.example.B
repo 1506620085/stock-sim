@@ -18,18 +18,17 @@
 ########################################
 
 APP_ENV=production
+# 分别生成独立随机值，数据库密码使用 URL 安全字符
+STOCK_SIM_PASSWORD=
 TIMEZONE=Asia/Shanghai
 MARKET_DATA_PROVIDER=akshare
 
 WEB_PORT=8080
-API_PORT=8000
 POSTGRES_PORT=5432
-MINIO_API_PORT=9000
-MINIO_CONSOLE_PORT=9001
 
-# 本机访问可保留；局域网请改成 http://你的局域网IP:8080
+# 远程访问填写反向代理 HTTPS 来源
 CORS_ORIGINS=http://127.0.0.1:8080,http://localhost:8080
-TRUST_PROXY_HEADERS=true
+TRUST_PROXY_HEADERS=false
 
 VITE_API_BASE_URL=
 
@@ -37,12 +36,11 @@ VITE_API_BASE_URL=
 # PostgreSQL（必须与已有容器账号一致）
 ########################################
 POSTGRES_DB=stock_sim
-POSTGRES_USER=postgres
-POSTGRES_PASSWORD=postgres
+POSTGRES_USER=stock_sim
+POSTGRES_PASSWORD=
 
 # compose 默认用主机名 postgres（需在 stock-sim-shared 网络内）
 # 本地开发直连示例（api 容器内会被 compose environment 覆盖）：
-DATABASE_URL=postgresql+psycopg://postgres:postgres@localhost:5432/stock_sim
 
 ########################################
 # MinIO（必须与已有容器账号一致）
@@ -50,10 +48,10 @@ DATABASE_URL=postgresql+psycopg://postgres:postgres@localhost:5432/stock_sim
 STORAGE_TYPE=minio
 # 容器内访问：共享网络下用 minio 主机名
 MINIO_ENDPOINT=http://minio:9000
-# 浏览器访问：局域网请改为 http://你的局域网IP:9000
+# 图片由同源 API 代理，无需向外开放存储端口
 MINIO_PUBLIC_ENDPOINT=http://127.0.0.1:9000
-MINIO_ACCESS_KEY=minioadmin
-MINIO_SECRET_KEY=minioadmin
+MINIO_ACCESS_KEY=
+MINIO_SECRET_KEY=
 MINIO_BUCKET=stock-review
 MINIO_USE_SSL=false
 MINIO_REGION=

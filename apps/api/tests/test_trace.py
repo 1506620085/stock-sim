@@ -21,7 +21,7 @@ class TraceTests(unittest.IsolatedAsyncioTestCase):
                 async def fail(_):
                     raise error
 
-                request = Request({"type": "http", "method": "POST", "path": "/api/test"})
+                request = Request({"type": "http", "method": "POST", "path": "/api/test", "headers": []})
                 with self.assertLogs("uvicorn.error", level="WARNING") as captured:
                     response = await trace_request(request, fail)
                 self.assertEqual(response.status_code, status)
